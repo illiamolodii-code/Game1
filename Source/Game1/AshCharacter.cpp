@@ -1,5 +1,8 @@
 #include "AshCharacter.h"
 
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
+
 #include "AshColossus.h"
 #include "AshCombat.h"
 #include "AshFigureMeshes.h"
@@ -14,14 +17,23 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMisc.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
+static TAutoConsoleVariable<int32> CVarWeapons(TEXT("ash.Weapons"), 0, TEXT("1 = sword and crossbow, 0 = spells only"));
+static TAutoConsoleVariable<float> CVarFov(TEXT("ash.FOV"), 102.f, TEXT("Horizontal field of view, degrees"));
 static TAutoConsoleVariable<float> CVarMouseSpeed(TEXT("ash.MouseSpeed"), 1.f, TEXT("Mouse and trackpad look speed"));
 
 namespace
 {
-	constexpr float Sprint = ash::move::Sprint * 100.f;
-	constexpr float Walk = 650.f;
-	constexpr float GravityScale = ash::move::Gravity / 9.8f;
+	// Fast shooter movement: always at full speed, high double jump, heavy gravity, dashes. cm and seconds.
+	// Every number must reach at least as far as ash::move, which the ruins are generated for.
+	constexpr float Run = 1150.f;
+	constexpr float GravityScale = 2.25f;
+	constexpr float JumpSpeed = 830.f, AirJumpSpeed = 800.f;
+	constexpr float DashSpeed = 3500.f, DashLength = 0.17f, DashRecharge = 0.9f;
+	static_assert(Run >= ash::move::Sprint * 100.f && JumpSpeed >= ash::move::Jump * 100.f && AirJumpSpeed >= ash::move::AirJump * 100.f);
 	const FLinearColor MagicBlue(0.35f, 0.65f, 1.f);
 	// Where the weapons rest in front of the camera, cm: low and to the sides, the middle of the screen stays clear
 	const FVector BowRest(58.f, -27.f, -29.f), BladeRest(60.f, 35.f, -30.f);
@@ -29,7 +41,7 @@ namespace
 	const FVector ArmWrist(-3.2f, 2.7f, -7.8f), ArmElbow(24.f, 43.f, -52.f);
 	// The rune that lights the way sits above the shoulder, away from the steel; a spell throws the light out in front of the hands
 	const FVector LightRest(-15.f, -25.f, 45.f), LightCast(120.f, -25.f, 10.f);
-	constexpr float LightIdle = 2.5f;
+	constexpr float LightIdle = 7.f;
 }
 
 AAshCharacter::AAshCharacter()
@@ -44,10 +56,12 @@ AAshCharacter::AAshCharacter()
 
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->GravityScale = GravityScale;
-	Move->JumpZVelocity = ash::move::Jump * 100.f;
-	Move->AirControl = 0.65f;
-	Move->MaxAcceleration = 6000.f;
-	Move->BrakingDecelerationWalking = 3000.f;
+	Move->JumpZVelocity = JumpSpeed;
+	Move->MaxWalkSpeed = Run;
+	Move->AirControl = 1.f;
+	Move->MaxAcceleration = 11000.f;
+	Move->BrakingDecelerationWalking = 5000.f;
+	Move->BrakingDecelerationFalling = 700.f; // speed from a dash or a slide lives on in the air for a moment
 	Move->BrakingDecelerationFlying = 4000.f;
 	Move->GroundFriction = 9.f;
 	Move->MaxStepHeight = 55.f;
@@ -103,6 +117,10 @@ void AAshCharacter::BeginPlay()
 	Blade = Joint(BladeRest);
 	AshFigure::Attach(this, Blade, AshFigure::EPart::Sword, FVector::ZeroVector, FVector::OneVector, false, Colour);
 	SwordArm = AshFigure::Attach(this, Camera, AshFigure::EPart::SwordArm, FVector::ZeroVector, FVector::OneVector, false, Colour);
+	if (!HasWeapons())
+	{
+		for (USceneComponent* Part : {Bow.Get(), Blade.Get(), static_cast<USceneComponent*>(SwordArm.Get())}) { Part->SetVisibility(false, true); }
+	}
 
 	HandLight = NewObject<UPointLightComponent>(this);
 	HandLight->SetMobility(EComponentMobility::Movable);
@@ -133,8 +151,6 @@ void AAshCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindAxis(TEXT("TurnRate"), this, &AAshCharacter::OnTurnRate);
 	Input->BindAxis(TEXT("LookRate"), this, &AAshCharacter::OnLookRate);
 	Input->BindAction(TEXT("Jump"), IE_Pressed, this, &AAshCharacter::JumpPressed);
-	Input->BindAction(TEXT("Sprint"), IE_Pressed, this, &AAshCharacter::SprintOn);
-	Input->BindAction(TEXT("Sprint"), IE_Released, this, &AAshCharacter::SprintOff);
 	Input->BindAction(TEXT("Slide"), IE_Pressed, this, &AAshCharacter::SlideOn);
 	Input->BindAction(TEXT("Slide"), IE_Released, this, &AAshCharacter::SlideOff);
 	Input->BindAction(TEXT("Grip"), IE_Pressed, this, &AAshCharacter::GripOn);
@@ -172,6 +188,48 @@ bool AAshCharacter::Trace(FHitResult& Out, const FVector& From, const FVector& T
 	return GetWorld()->LineTraceSingleByChannel(Out, From, To, ECC_Visibility, Params);
 }
 
+// Movement check without a human: -AshMove runs, jumps and dashes on flat ground, writes the numbers to the log and quits.
+void AAshCharacter::TickMoveTest()
+{
+	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("AshMove"));
+	if (!bEnabled || !GetController()) { return; }
+	static int32 Step = -1;
+	static float Next = 3.f, Top = 0.f;
+	static double Base = 0.0;
+	static FVector From;
+	const float Now = GetWorld()->GetTimeSeconds();
+	const FVector Here = GetActorLocation();
+	Top = FMath::Max(Top, static_cast<float>(Here.Z - Base));
+	InForward = Step >= 0 && Step < 7 ? 1.f : 0.f;
+	if (Step == 3 && bAirJump && GetVelocity().Z < 0.0) { JumpPressed(); }
+	static bool bPicture = false;
+	if (Step == 8 && !bPicture && DashTime > 0.f && DashTime < 0.08f) // what a dash looks like
+	{
+		bPicture = true;
+		FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Shots/dash.png")), true, false);
+	}
+	if (Now < Next) { return; }
+	const auto Log = [](const TCHAR* Name, double Value) { UE_LOG(LogTemp, Display, TEXT("[Ash] move %s %.2f"), Name, Value); };
+	const double Went = FVector::Dist2D(Here, From) / 100.0;
+	switch (Step)
+	{
+	case 0: Log(TEXT("run speed m/s"), GetVelocity().Size2D() / 100.0); break;
+	case 1: Log(TEXT("jump height m"), Top / 100.0); break;
+	case 3: Log(TEXT("double jump height m"), Top / 100.0); Log(TEXT("double jump length m"), Went); break;
+	case 4: Log(TEXT("first dash m"), Went); break;
+	case 5: Log(TEXT("second dash m"), Went); Log(TEXT("dashes left"), Dashes); Dash(); Log(TEXT("third dash refused"), DashTime <= 0.f); break;
+	case 7: Log(TEXT("speed 0.4 s after release"), GetVelocity().Size2D() / 100.0); Log(TEXT("dashes after rest"), Dashes); Dash(); break;
+	case 8: FPlatformMisc::RequestExit(false); break;
+	default: break;
+	}
+	++Step;
+	static const float Wait[9] = {1.f, 0.75f, 0.5f, 1.25f, 0.2f, 0.2f, 2.f, 0.4f, 1.5f};
+	Next = Now + Wait[FMath::Min(Step, 8)];
+	From = Here; Base = Here.Z; Top = 0.f;
+	if (Step == 1 || Step == 3) { JumpPressed(); }
+	if (Step == 4 || Step == 5) { Dash(); }
+}
+
 // ------------------------------------------------------------------------------------------- movement
 void AAshCharacter::Tick(float DeltaSeconds)
 {
@@ -186,7 +244,9 @@ void AAshCharacter::Tick(float DeltaSeconds)
 		if (DeadTime > 2.8f) { Respawn(); }
 		return;
 	}
-	for (float* Timer : {&GripWait, &DashWait, &ShootWait}) { *Timer -= Dt; }
+	for (float* Timer : {&GripWait, &ShootWait, &Coyote, &JumpWish}) { *Timer -= Dt; }
+	if (DashTime <= 0.f) { Dashes = FMath::Min(static_cast<float>(MaxDashes), Dashes + Dt / DashRecharge); }
+	TickMoveTest();
 	SwordTime += Dt;
 	Mana = FMath::Min(100.f, Mana + 11.f * Dt);
 	if (State == EState::Free && !GetCharacterMovement()->IsFalling()) { Stamina = FMath::Min(MaxStamina, Stamina + 30.f * Dt); }
@@ -206,6 +266,22 @@ void AAshCharacter::TickFree(float Dt)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	const bool bAir = Move->IsFalling();
+	if (DashTime > 0.f)
+	{
+		DashTime -= Dt;
+		if (DashTime <= 0.f) { EndDash(); return; }
+		// A straight burst: full speed, no gravity, no steering
+		Move->MaxWalkSpeed = DashSpeed;
+		Move->GravityScale = 0.f;
+		Move->Velocity = bAir ? DashDir * DashSpeed : FVector(DashDir.X * DashSpeed, DashDir.Y * DashSpeed, Move->Velocity.Z);
+		AddMovementInput(DashDir);
+		return;
+	}
+	if (!bAir)
+	{
+		Coyote = 0.12f;
+		if (JumpWish > 0.f) { JumpPressed(); return; } // pressed just before touching the ground
+	}
 	if (SlideTime > 0.f)
 	{
 		SlideTime -= Dt;
@@ -213,7 +289,7 @@ void AAshCharacter::TickFree(float Dt)
 	}
 	else
 	{
-		Move->MaxWalkSpeed = bSprint && InForward > 0.f ? Sprint : Walk;
+		Move->MaxWalkSpeed = Run;
 		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
 		AddMovementInput(Yaw.RotateVector(FVector::ForwardVector), InForward);
 		AddMovementInput(Yaw.RotateVector(FVector::RightVector), InRight);
@@ -229,18 +305,20 @@ void AAshCharacter::Landed(const FHitResult& Hit)
 	bAirJump = true;
 	bWallUsed = false;
 	const float Fall = static_cast<float>(-GetCharacterMovement()->Velocity.Z);
-	Kick = FMath::Clamp(Fall / 250.f, 0.f, 9.f);
+	Kick = FMath::Clamp((Fall - 700.f) / 300.f, 0.f, 6.f); // ordinary hops do not shake the view
 	// Long drops hurt, sliding out of the landing cancels it
-	if (Fall > 2600.f && SlideTime <= 0.f) { Hurt((Fall - 2600.f) * 0.04f, FVector::ZeroVector); }
+	if (Fall > 4000.f && SlideTime <= 0.f) { Hurt((Fall - 4000.f) * 0.04f, FVector::ZeroVector); }
 }
 
 void AAshCharacter::JumpPressed()
 {
 	if (IsDead() || State == EState::Mantle) { return; }
 	UCharacterMovementComponent* Move = GetCharacterMovement();
+	JumpWish = 0.f;
+	if (DashTime > 0.f) { EndDash(); }
 	if (State == EState::WallRun)
 	{
-		const FVector Out = Move->Velocity.GetSafeNormal2D() * Sprint * 0.9 + WallNormal * 620.0 + FVector(0.0, 0.0, 640.0);
+		const FVector Out = Move->Velocity.GetSafeNormal2D() * Run * 0.95 + WallNormal * 750.0 + FVector(0.0, 0.0, JumpSpeed);
 		bAirJump = true;
 		Leave(Out);
 	}
@@ -252,18 +330,29 @@ void AAshCharacter::JumpPressed()
 		// Forward held: leap up along the surface; otherwise push away from it
 		Leave(InForward > 0.1f ? N * 90.0 + FVector(0.0, 0.0, 900.0) : N * 700.0 + FVector(0.0, 0.0, 500.0));
 	}
-	else if (!Move->IsFalling())
+	else if (!Move->IsFalling() || Coyote > 0.f)
 	{
 		SlideOff();
-		LaunchCharacter(FVector(0.0, 0.0, ash::move::Jump * 100.0), false, true);
+		Leap(JumpSpeed);
 	}
 	else if (bAirJump)
 	{
 		bAirJump = false;
-		LaunchCharacter(FVector(0.0, 0.0, ash::move::AirJump * 100.0), false, true);
+		Leap(AirJumpSpeed);
 	}
-	else { return; }
+	else { JumpWish = 0.14f; return; }
 	if (AAshWorld* W = Ash()) { W->Sfx(ash::ESfx::Jump); }
+}
+
+void AAshCharacter::Leap(float Speed)
+{
+	Coyote = 0.f;
+	// In the air the held keys turn the flight at once, like a second take-off
+	const FVector Wish = FRotator(0.f, GetControlRotation().Yaw, 0.f).RotateVector(FVector(InForward, InRight, 0.f)).GetSafeNormal();
+	const FVector Now = GetVelocity();
+	FVector Go(Now.X, Now.Y, 0.0);
+	if (GetCharacterMovement()->IsFalling() && !Wish.IsNearlyZero()) { Go = Wish * FMath::Max(Go.Size(), static_cast<double>(Run)); }
+	LaunchCharacter(FVector(Go.X, Go.Y, Speed), true, true);
 }
 
 void AAshCharacter::SlideOn()
@@ -274,7 +363,7 @@ void AAshCharacter::SlideOn()
 	Crouch();
 	Move->GroundFriction = 0.4f;
 	Move->BrakingDecelerationWalking = 300.f;
-	Move->Velocity = Move->Velocity.GetSafeNormal2D() * 1450.0;
+	Move->Velocity = Move->Velocity.GetSafeNormal2D() * 1900.0;
 }
 
 void AAshCharacter::SlideOff()
@@ -283,25 +372,37 @@ void AAshCharacter::SlideOff()
 	SlideTime = 0.f;
 	UnCrouch();
 	GetCharacterMovement()->GroundFriction = 9.f;
-	GetCharacterMovement()->BrakingDecelerationWalking = 3000.f;
+	GetCharacterMovement()->BrakingDecelerationWalking = 5000.f;
 }
 
 void AAshCharacter::Dash()
 {
-	if (IsDead() || State != EState::Free || DashWait > 0.f || Stamina < 18.f) { return; }
-	DashWait = 0.55f;
-	Stamina -= 18.f;
+	if (IsDead() || State != EState::Free || DashTime > 0.f || Dashes < 1.f) { return; }
+	Dashes -= 1.f;
+	SlideOff();
 	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
 	FVector Dir = Yaw.RotateVector(FVector(InForward, InRight, 0.f)).GetSafeNormal();
 	if (Dir.IsNearlyZero()) { Dir = Yaw.Vector(); }
-	LaunchCharacter(Dir * 2100.0 + FVector(0.0, 0.0, 170.0), true, true);
+	DashDir = Dir;
+	DashTime = DashLength;
 	if (AAshWorld* W = Ash()) { W->Sfx(ash::ESfx::Sword, 0.5f); }
+}
+
+void AAshCharacter::EndDash()
+{
+	DashTime = 0.f;
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->MaxWalkSpeed = Run;
+	Move->GravityScale = GravityScale;
+	Move->Velocity = FVector(DashDir.X * Run * 1.15, DashDir.Y * Run * 1.15, 0.0);
 }
 
 void AAshCharacter::Leave(const FVector& NewVelocity)
 {
 	State = EState::Free;
+	DashTime = 0.f;
 	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->MaxWalkSpeed = Run;
 	Move->GravityScale = GravityScale;
 	Move->SetMovementMode(MOVE_Falling);
 	Move->Velocity = NewVelocity;
@@ -345,7 +446,7 @@ void AAshCharacter::TickWallRun(float Dt)
 	if (FVector::DotProduct(Along, GetActorForwardVector()) < 0.0) { Along *= -1.0; }
 	Move->GravityScale = GravityScale * (0.06f + 0.3f * WallTime); // the longer, the heavier
 	const double Fall = Move->Velocity.Z;
-	Move->Velocity = Along * Sprint * 1.05 - WallNormal * 60.0;
+	Move->Velocity = Along * Run * 1.05 - WallNormal * 60.0;
 	Move->Velocity.Z = Fall;
 	if (bGrip && Stamina > 5.f) { TryGrip(); }
 }
@@ -471,6 +572,14 @@ void AAshCharacter::TickMantle(float Dt)
 // ------------------------------------------------------------------------------------------- combat
 FVector AAshCharacter::Muzzle() const { return Camera->GetComponentLocation() + Camera->GetForwardVector() * 70.0 - Camera->GetRightVector() * 18.0 - Camera->GetUpVector() * 14.0; }
 
+bool AAshCharacter::HasWeapons() { return CVarWeapons.GetValueOnGameThread() != 0; }
+
+void AAshCharacter::ShootOn()
+{
+	if (HasWeapons()) { bShoot = true; }
+	else { Zap(); } // empty hands: the main button casts lightning
+}
+
 void AAshCharacter::Shoot()
 {
 	ShootWait = 0.24f;
@@ -522,7 +631,7 @@ void AAshCharacter::Fireball()
 
 void AAshCharacter::Sword()
 {
-	if (IsDead() || SwordTime < 0.5f || State == EState::Mantle) { return; }
+	if (!HasWeapons() || IsDead() || SwordTime < 0.5f || State == EState::Mantle) { return; }
 	SwordTime = 0.f;
 	Kick = 2.f;
 	AAshWorld* W = Ash();
@@ -547,6 +656,7 @@ void AAshCharacter::Hurt(float Damage, const FVector& Push)
 	Shake(0.6f);
 	AAshWorld* W = Ash();
 	if (W) { W->Sfx(ash::ESfx::Hurt); }
+	if (DashTime > 0.f) { EndDash(); }
 	if (State != EState::Grip && !Push.IsNearlyZero()) { LaunchCharacter(Push, true, true); }
 	if (IsDead())
 	{
@@ -584,7 +694,7 @@ void AAshCharacter::TickView(float Dt)
 	float WantRoll = 0.f;
 	if (State == EState::WallRun) { WantRoll = FVector::DotProduct(WallNormal, GetActorRightVector()) > 0.0 ? 13.f : -13.f; }
 	else if (SlideTime > 0.f) { WantRoll = -5.f; }
-	else { WantRoll = InRight * 1.4f; }
+	else { WantRoll = InRight * (DashTime > 0.f ? 5.f : 1.8f); }
 	if (IsDead()) { WantRoll = 55.f; }
 	Roll = FMath::FInterpTo(Roll, WantRoll, Dt, 8.f);
 	Kick = FMath::FInterpTo(Kick, 0.f, Dt, 9.f);
@@ -599,9 +709,9 @@ void AAshCharacter::TickView(float Dt)
 	const float Speed = static_cast<float>(GetVelocity().Size2D());
 	const bool bGround = GetCharacterMovement()->IsMovingOnGround();
 	if (bGround && SlideTime <= 0.f) { Bob += Speed * Dt * 0.0105f; }
-	const float Sway = bGround ? FMath::Min(Speed / Sprint, 1.f) : 0.f;
+	const float Sway = bGround ? FMath::Min(Speed / Run, 1.f) : 0.f;
 	Camera->SetRelativeLocation(FVector(0.f, 0.f, (IsDead() ? -40.f : 70.f) + FMath::Sin(Bob * 2.f) * 3.f * Sway));
-	Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, 98.f + 12.f * FMath::Clamp((Speed - Walk) / 900.f, 0.f, 1.f), Dt, 6.f));
+	Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, CVarFov.GetValueOnGameThread() + (DashTime > 0.f ? 16.f : 6.f * FMath::Clamp((Speed - Run) / 500.f, 0.f, 1.f)), Dt, DashTime > 0.f ? 22.f : 8.f));
 
 	const FVector Swing(0.f, FMath::Sin(Bob) * 1.6f * Sway, FMath::Abs(FMath::Cos(Bob)) * -1.8f * Sway);
 	const float Hang = State == EState::Grip ? -14.f : 0.f;

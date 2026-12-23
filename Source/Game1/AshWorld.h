@@ -101,11 +101,15 @@ private:
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> GrassMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SkyMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WaterMat;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> PostMat; // palette, rain and ground mist
 
 	ash::FWorld Core;
 	FAshGrassRing Near, Far;
 	TArray<FAshShrine> Shrines;
 	TArray<float> Thunder; // countdowns: sound travels slower than light
+	float Rush = 0.f;
+	FVector RainDrift = FVector::ZeroVector; // smoothed speed of the player
+	float RainDrop = 0.f, MistFloor = 0.f;
 	float Storm = 0.f, NextStrike = 6.f, FlashAge = 99.f, Clock = 0.f, OldScreenPercentage = 0.f;
 	bool bBuilt = false;
 	int32 ActiveMode = -1;

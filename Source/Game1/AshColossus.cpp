@@ -235,7 +235,7 @@ void AAshColossus::HitPart(UPrimitiveComponent* Part, float Amount, bool bBlade)
 	if (State == EState::Dormant) { Enter(EState::Walk); }
 	for (FAshSigil& S : Sigils)
 	{
-		if (S.Mesh == Part && S.Health > 0.f && (S.bLeg || bBlade)) { Damage(S, Amount); return; }
+		if (S.Mesh == Part && S.Health > 0.f && (S.bLeg || bBlade || !AAshCharacter::HasWeapons())) { Damage(S, Amount); return; }
 	}
 	Ash->Sfx(ash::ESfx::Hit, 0.35f);
 }

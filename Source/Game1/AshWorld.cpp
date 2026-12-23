@@ -28,6 +28,8 @@
 #include "UnrealClient.h"
 
 static TAutoConsoleVariable<int32> CVarRenderLines(TEXT("ash.RenderLines"), 0, TEXT("Pixel rows on screen: fewer rows, bigger pixels. 0 = as the quality mode says."));
+static TAutoConsoleVariable<int32> CVarSound(TEXT("ash.Sound"), 0, TEXT("1 = music and effects, 0 = silence. Read when the level starts."));
+static TAutoConsoleVariable<float> CVarWeather(TEXT("ash.Weather"), 1.f, TEXT("How much rain and mist: 0 = none, 1 = normal"));
 static TAutoConsoleVariable<int32> CVarQuality(TEXT("ash.Quality"), 1, TEXT("0 = speed, 1 = balance, 2 = beauty"));
 
 // What the three modes mean, as console commands. No anti-aliasing and nearest upscaling: hard square pixels.
@@ -66,13 +68,14 @@ AAshWorld::AAshWorld()
 	Sun->SetLightColor(FLinearColor(0.50f, 0.70f, 1.f)); // the moon: the world lives in an eternal night
 	Sun->LightSourceAngle = 1.2f;
 	Sun->LightSourceSoftAngle = 5.f; // behind clouds: a soft path of light on water, not a hard dot
-	Sun->SetSpecularScale(0.6f);
-	Sun->SetVolumetricScatteringIntensity(1.6f);
-	Flash->SetLightColor(FLinearColor(0.68f, 0.8f, 1.f));
+	Sun->SetSpecularScale(0.f); // its blue glint would sit in the red mirror image of the moon, which the water draws itself
+	Sun->SetVolumetricScatteringIntensity(0.6f);
+	Flash->SetLightColor(FLinearColor(1.f, 0.16f, 0.12f)); // red lightning; the spell of the hero stays blue
 	Flash->SetIntensity(0.f);
 	Flash->ForwardShadingPriority = 0;
 	Sun->ForwardShadingPriority = 1;
 	Flash->SetVolumetricScatteringIntensity(2.f);
+	Sky->SetIntensity(1.9f); // lifts the shadows: the night is blue, not black
 	Sky->bRealTimeCapture = true; // the sky dome lights the world and shows up in reflections
 
 	Dome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -99,7 +102,7 @@ float AAshWorld::GroundZ(const FVector& At) const
 	return Core.Height(static_cast<float>(At.X) / M, static_cast<float>(At.Y) / M) * M;
 }
 
-void AAshWorld::Sfx(ash::ESfx Sound, float Gain) { Synth->Play(Sound, Gain); }
+void AAshWorld::Sfx(ash::ESfx Sound, float Gain) { if (Synth->IsPlaying()) { Synth->Play(Sound, Gain); } }
 void AAshWorld::Say(const FString& Text, float Seconds) { Message = Text; MessageTime = Seconds; }
 
 AAshColossus* AAshWorld::NearestColossus(const FVector& From) const
@@ -136,8 +139,8 @@ void AAshWorld::Build()
 	BuildBoxes();
 
 	GrassMat = AshU::MakeMaterial(this, TEXT("M_PixelGrass"), FLinearColor(0.35f, 0.3f, 0.1f));
-	MakeRing(Near, 9, 10.f, 0.6f, AshMesh::GrassClump(this, GrassMat, 12, 46.f, 110.f, 4.f, 0), bGrassShadows);
-	MakeRing(Far, 9, 42.f, 2.1f, AshMesh::GrassClump(this, GrassMat, 14, 150.f, 105.f, 13.f, 1), false);
+	MakeRing(Near, 9, 10.f, 0.6f, AshMesh::GrassClump(this, GrassMat, 12, 46.f, 160.f, 4.6f, 0), bGrassShadows);
+	MakeRing(Far, 9, 42.f, 2.1f, AshMesh::GrassClump(this, GrassMat, 14, 150.f, 152.f, 13.f, 1), false);
 	const FVector Eye = GetSpawnTransform().GetLocation();
 	UpdateRing(Near, Eye, MAX_int32);
 	UpdateRing(Far, Eye, MAX_int32);
@@ -164,7 +167,7 @@ void AAshWorld::Build()
 			GetWorld()->SpawnActor<AAshWraith>(At, FRotator::ZeroRotator);
 		}
 	}
-	Synth->Start();
+	if (CVarSound.GetValueOnGameThread() != 0) { Synth->Start(); }
 	Say(TEXT("ЗНАЙДИ ТРЬОХ КОЛОСІВ. ЙДИ ЗА ВОГНЕМ НА КОМПАСІ."), 8.f);
 	UE_LOG(LogTemp, Display, TEXT("[Ash] world built in %.1f s"), FPlatformTime::Seconds() - Start);
 }
@@ -215,7 +218,8 @@ void AAshWorld::BuildLook()
 	S.MotionBlurAmount = 0.f;
 	if (UMaterialInterface* PixelPost = AshU::LoadAshMaterial(TEXT("M_PixelPost")))
 	{
-		S.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, PixelPost));
+		PostMat = UMaterialInstanceDynamic::Create(PixelPost, this);
+		S.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, PostMat));
 	}
 
 	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage"))) { OldScreenPercentage = CVar->GetFloat(); }
@@ -295,7 +299,7 @@ void AAshWorld::BuildTerrain()
 	}
 
 	// The lake: a mirror for the peaks and the lightning
-	WaterMat = AshU::MakeMaterial(this, TEXT("M_PixelWater"), FLinearColor(0.012f, 0.018f, 0.016f));
+	WaterMat = AshU::MakeMaterial(this, TEXT("M_PixelWater"), FLinearColor(0.62f, 0.006f, 0.010f));
 	const float Size = (ash::LakeR + 14.f) * 2.f * M;
 	UStaticMeshComponent* Lake = AshU::AddBox(this, GetRootComponent(), FVector(ash::LakeP.X * M, ash::LakeP.Y * M, ash::WaterZ * M - 10.f), FVector(Size, Size, 20.f), WaterMat, false);
 	Lake->SetCastShadow(false);
@@ -507,7 +511,7 @@ void AAshWorld::Strike(const FVector& Eye, float Bearing)
 	Hit.Z = GroundZ(Hit);
 	const FVector From = Hit + FVector(FMath::FRandRange(-9000.f, 9000.f), FMath::FRandRange(-9000.f, 9000.f), 60000.f);
 	// Local light at the strike point, plus one directional flash for the whole landscape
-	AAshBolt::Fire(GetWorld(), From, Hit, FLinearColor(0.68f, 0.8f, 1.f), 0.55f, 160.f, 220000.f, 60000.f);
+	AAshBolt::Fire(GetWorld(), From, Hit, FLinearColor(1.f, 0.09f, 0.06f), 0.55f, 160.f, 220000.f, 60000.f);
 	const FVector Dir = (Eye - (Hit + FVector(0.f, 0.f, D * 0.6f + 6000.f))).GetSafeNormal();
 	Flash->SetWorldRotation(Dir.Rotation());
 	FlashAge = 0.f;
@@ -543,13 +547,40 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
 	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.013f, 0.021f, 0.042f), Storm);
-	Fog->SetFogInscatteringColor(Haze + FLinearColor(0.07f, 0.10f, 0.17f) * F);
-	Fog->SetFogDensity(FMath::Lerp(0.013f, 0.028f, Storm));
+	Fog->SetFogInscatteringColor(Haze + FLinearColor(0.17f, 0.020f, 0.022f) * F);
+	Fog->SetFogDensity(FMath::Lerp(0.016f, 0.032f, Storm));
 
+	// It always rains a little, storms bring a downpour; the last colossus takes the rain with it
+	const float Rain = CVarWeather.GetValueOnGameThread() * (Slain >= 3 ? 0.f : FMath::Lerp(0.4f, 1.f, Storm));
+	for (UMaterialInstanceDynamic* Mat : {TerrainMat.Get(), WaterMat.Get()})
+	{
+		Mat->SetScalarParameterValue(TEXT("Moon"), 1.f - 0.75f * Storm);
+		Mat->SetScalarParameterValue(TEXT("Flash"), F);
+		Mat->SetScalarParameterValue(TEXT("Rain"), Rain);
+	}
+	if (PostMat)
+	{
+		// Rain as the player meets it: wind and falling speed minus the speed of the run
+		RainDrift = FMath::VInterpTo(RainDrift, Hero->GetVelocity(), Dt, 6.f);
+		// Only part of the speed counts: at full dash speed the axis of the rain would tip into view, as a round hole in the sky
+		const FVector Lean = RainDrift.GetClampedToMaxSize2D(700.0);
+		const FVector Past = FVector(330.0, 190.0, 0.0) * (0.6 + Storm) - FVector(0.0, 0.0, 2300.0) - FVector(Lean.X, Lean.Y, FMath::Clamp(RainDrift.Z, -400.0, 400.0));
+		RainDrop = FMath::Fmod(RainDrop + static_cast<float>(Past.Size()) * Dt, 300.f * 2048.f);
+		const float Floor = FMath::Max(GroundZ(Eye), ash::WaterZ * M);
+		MistFloor = MistFloor == 0.f || FMath::Abs(Floor - MistFloor) > 1500.f ? Floor : FMath::FInterpTo(MistFloor, Floor, Dt, 1.5f);
+		PostMat->SetVectorParameterValue(TEXT("Fall"), FLinearColor(-Past.GetSafeNormal()));
+		PostMat->SetScalarParameterValue(TEXT("Drop"), RainDrop);
+		PostMat->SetScalarParameterValue(TEXT("Rain"), Rain);
+		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * (Slain >= 3 ? 0.4f : FMath::Lerp(1.f, 1.5f, Storm)));
+		PostMat->SetScalarParameterValue(TEXT("Floor"), MistFloor);
+		PostMat->SetScalarParameterValue(TEXT("Flash"), F);
+	}
 	const float Wet = FMath::Lerp(BaseWetness, 1.f, Storm);
 	for (UMaterialInstanceDynamic* Mat : WetMats) { Mat->SetScalarParameterValue(TEXT("Wet"), Wet); }
 	GrassMat->SetScalarParameterValue(TEXT("Wet"), Wet);
-	GrassMat->SetScalarParameterValue(TEXT("Wind"), 0.7f + 1.3f * Storm);
+	GrassMat->SetScalarParameterValue(TEXT("Wind"), 0.85f + 0.9f * Storm);
+	Rush = FMath::Max(FMath::FInterpTo(Rush, 0.f, Dt, 2.5f), FMath::Clamp((static_cast<float>(Hero->GetVelocity().Size2D()) - 1500.f) / 1500.f, 0.f, 1.f));
+	GrassMat->SetScalarParameterValue(TEXT("Rush"), Rush);
 	GrassMat->SetVectorParameterValue(TEXT("Player"), FLinearColor(Eye));
 	WaterMat->SetScalarParameterValue(TEXT("Wind"), 0.3f + 0.7f * Storm);
 
@@ -711,7 +742,12 @@ void AAshWorld::TickBench(float Dt)
 		if (!Lines[Line].Split(TEXT("|"), &Name, &Commands)) { return; }
 		TArray<FString> List;
 		Commands.ParseIntoArray(List, TEXT(";"));
-		for (const FString& Command : List) { GEngine->Exec(GetWorld(), *Command); }
+		for (const FString& Command : List)
+		{
+			// "picture" saves what the lines before it have set up
+			if (Command == TEXT("picture")) { FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / FString::Printf(TEXT("Shots/bench%d.png"), Line)), false, false); }
+			else { GEngine->Exec(GetWorld(), *Command); }
+		}
 	};
 	if (Line < 0)
 	{

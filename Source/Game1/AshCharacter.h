@@ -9,7 +9,7 @@ class UCameraComponent;
 class UPointLightComponent;
 class UStaticMeshComponent;
 
-/** First-person warrior: sprint, slide, double jump, dash, wall run, ledge grab and free climbing on anything, colossi included. */
+/** First-person warrior: always running, double jump, two dashes that recharge, slide, wall run, ledge grab and free climbing on anything, colossi included. */
 UCLASS()
 class GAME1_API AAshCharacter : public ACharacter
 {
@@ -25,10 +25,15 @@ public:
 	void Hurt(float Damage, const FVector& Push);
 	void Bless(const FVector& Checkpoint);
 	void Shake(float Amount) { ShakeAmount = FMath::Max(ShakeAmount, Amount); }
+	/** Sword and crossbow, off for now (ash.Weapons 1 before the level starts brings them back). Without them spells break every seal. */
+	static bool HasWeapons();
 	bool IsDead() const { return Health <= 0.f; }
 	/** The actor under the hands or feet. */
 	AActor* GetFooting() const;
 
+	static constexpr int32 MaxDashes = 2;
+	/** Full dashes plus the part of the next one that has recharged. */
+	float Dashes = MaxDashes;
 	float Health = 100.f, Stamina = 100.f, Mana = 100.f, MaxStamina = 100.f;
 	float HurtFlash = 0.f, DeadTime = 0.f, HitMark = 0.f;
 
@@ -42,15 +47,16 @@ private:
 	void OnTurnRate(float V);
 	void OnLookRate(float V);
 	void JumpPressed();
-	void SprintOn() { bSprint = true; }
-	void SprintOff() { bSprint = false; }
 	void SlideOn();
 	void SlideOff();
 	void GripOn() { bGrip = true; }
 	void GripOff() { bGrip = false; }
-	void ShootOn() { bShoot = true; }
+	void ShootOn();
 	void ShootOff() { bShoot = false; }
 	void Dash();
+	void EndDash();
+	void Leap(float Speed);
+	void TickMoveTest();
 	void Shoot();
 	void Zap();
 	void Fireball();
@@ -82,7 +88,9 @@ private:
 	FVector WallNormal = FVector::ZeroVector, MantleFrom = FVector::ZeroVector, Checkpoint = FVector::ZeroVector;
 	EState State = EState::Free;
 	float InForward = 0.f, InRight = 0.f;
-	float WallTime = 0.f, MantleTime = 0.f, GripWait = 0.f, SlideTime = 0.f, DashWait = 0.f;
+	float WallTime = 0.f, MantleTime = 0.f, GripWait = 0.f, SlideTime = 0.f, DashTime = 0.f;
+	float Coyote = 0.f, JumpWish = 0.f;
+	FVector DashDir = FVector::ZeroVector;
 	float ShootWait = 0.f, SwordTime = 9.f, Kick = 0.f, Roll = 0.f, Bob = 0.f, ShakeAmount = 0.f, LightKick = 0.f;
-	bool bSprint = false, bGrip = false, bShoot = false, bAirJump = true, bWallUsed = false;
+	bool bGrip = false, bShoot = false, bAirJump = true, bWallUsed = false;
 };
