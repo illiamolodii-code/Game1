@@ -16,6 +16,7 @@ namespace
 	constexpr float ThighLen = 700.f, ShinLen = 760.f, TorsoLen = 1050.f;
 	constexpr float WaveSpeed = 2100.f, WaveReach = 6500.f;
 	constexpr int32 WaveBlocks = 56;
+	constexpr float RunePower = 6.f;
 }
 
 AAshColossus::AAshColossus()
@@ -37,31 +38,57 @@ USceneComponent* AAshColossus::Joint(USceneComponent* Parent, const FVector& At)
 	return J;
 }
 
-UStaticMeshComponent* AAshColossus::Block(USceneComponent* Parent, const FVector& Centre, const FVector& BoxSize, bool bArmour)
+void AAshColossus::Block(USceneComponent* Parent, const FVector& Centre, const FVector& BoxSize)
 {
-	// Texture coordinates follow each block, so the stone does not swim while the giant walks
-	UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, TEXT("M_Pixel"), bArmour ? FLinearColor(0.14f, 0.14f, 0.15f) : FLinearColor(0.21f, 0.185f, 0.15f));
-	Mat->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
-	Mat->SetVectorParameterValue(TEXT("LocalScale"), FLinearColor(BoxSize * Size / 100.0));
-	Mat->SetScalarParameterValue(TEXT("Texel"), bArmour ? 10.f : 16.f);
-	Mat->SetScalarParameterValue(TEXT("Brick"), bArmour ? 0.f : 110.f);
-	Mat->SetScalarParameterValue(TEXT("Rough"), bArmour ? 0.3f : 0.8f);
-	Mat->SetScalarParameterValue(TEXT("Wet"), bArmour ? 0.9f : 0.5f);
-	return AshU::AddBox(this, Parent, Centre * Size, BoxSize * Size, Mat, true);
+	// Hidden components keep their collision, so traces, climbing and standing use exactly these boxes
+	AshU::AddBox(this, Parent, Centre * Size, BoxSize * Size, nullptr, true)->SetVisibility(false);
+}
+
+UStaticMeshComponent* AAshColossus::Dress(USceneComponent* Parent, AshFigure::EPart Part, bool bMirror)
+{
+	return AshFigure::Attach(this, Parent, Part, FVector::ZeroVector, FVector(1.0, bMirror ? -1.0 : 1.0, 1.0) * Size, true, [this](AshFigure::EMat Mat) -> UMaterialInterface*
+	{
+		return Mat == AshFigure::EMat::Armour ? ArmourMat : Mat == AshFigure::EMat::Moss ? MossMat : Mat == AshFigure::EMat::Glow ? RuneMat : StoneMat;
+	});
+}
+
+void AAshColossus::PaintSigil(FAshSigil& S, bool bAlive)
+{
+	S.Visual->SetMaterial(S.GlowSlot, bAlive ? RuneMat : DeadMat);
+	S.Light->SetVisibility(bAlive);
 }
 
 void AAshColossus::Sigil(USceneComponent* Parent, const FVector& Centre, const FVector& BoxSize, float InHealth, bool bLeg)
 {
 	FAshSigil S;
-	S.Mesh = AshU::AddBox(this, Parent, Centre * Size, BoxSize * Size, RuneMat, true);
+	S.Mesh = AshU::AddBox(this, Parent, Centre * Size, BoxSize * Size, nullptr, true);
+	S.Mesh->SetVisibility(false);
+
+	// The disc covers the outer face of the box: backwards on the body, upwards on the crown
+	const bool bUp = Centre.X > -100.0;
+	const FVector Face = Centre + (bUp ? FVector(0.0, 0.0, BoxSize.Z * 0.5) : FVector(BoxSize.X * -0.5, 0.0, 0.0));
+	const FVector Fit = bUp ? FVector(BoxSize.X * 0.5, BoxSize.Y * 0.5, BoxSize.Z) : FVector(BoxSize.Z * 0.5, BoxSize.Y * 0.5, BoxSize.X);
+	int32 Slot = 0;
+	S.Visual = AshFigure::Attach(this, Parent, AshFigure::EPart::SigilDisc, Face * Size, Fit * Size / 100.0, true, [this, &S, &Slot](AshFigure::EMat Mat) -> UMaterialInterface*
+	{
+		const bool bGlow = Mat == AshFigure::EMat::Glow;
+		if (bGlow) { S.GlowSlot = Slot; }
+		++Slot;
+		return bGlow ? RuneMat : StoneMat;
+	});
+	if (!bUp) { S.Visual->SetRelativeRotation(FRotator(90.f, 0.f, 0.f)); }
+
 	S.Light = NewObject<UPointLightComponent>(this);
 	S.Light->SetMobility(EComponentMobility::Movable);
 	S.Light->SetupAttachment(Parent);
 	S.Light->SetRelativeLocation(Centre * Size * 1.0 + Centre.GetSafeNormal() * 220.0 * Size);
 	S.Light->SetIntensityUnits(ELightUnits::Candelas);
-	S.Light->SetIntensity(500.f);
+	S.Light->SetIntensity(30.f);
 	S.Light->SetLightColor(Rune);
 	S.Light->SetAttenuationRadius(3500.f);
+	S.Light->SetCastShadows(false); // four per giant: shadows here would cost far more than they show
+	S.Light->SetMaxDrawDistance(30000.f);
+	S.Light->SetMaxDistanceFadeRange(6000.f);
 	S.Light->RegisterComponent();
 	S.Health = S.Full = InHealth;
 	S.bLeg = bLeg;
@@ -77,57 +104,82 @@ void AAshColossus::Setup(AAshWorld* InWorld, const FString& InName, float InSize
 	Leash = InLeash;
 	Home = GetActorLocation();
 	RuneMat = AshU::MakeMaterial(this, TEXT("M_PixelGlow"), Rune);
-	RuneMat->SetScalarParameterValue(TEXT("Power"), 14.f);
-	DeadMat = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(0.02f, 0.02f, 0.02f));
+	RuneMat->SetScalarParameterValue(TEXT("Power"), RunePower);
+	DeadMat = AshU::MakeMaterial(this, TEXT("M_Rock"), FLinearColor(0.03f, 0.03f, 0.03f));
+	StoneMat = AshU::MakeMaterial(this, TEXT("M_Rock"), FLinearColor(0.245f, 0.23f, 0.2f));
+	StoneMat->SetScalarParameterValue(TEXT("Tile"), 420.f);
+	StoneMat->SetScalarParameterValue(TEXT("Wet"), 0.4f);
+	ArmourMat = AshU::MakeMaterial(this, TEXT("M_Metal"), FLinearColor(0.23f, 0.19f, 0.14f)); // old bronze gone dark
+	ArmourMat->SetScalarParameterValue(TEXT("Tile"), 380.f);
+	ArmourMat->SetScalarParameterValue(TEXT("Rough"), 0.5f);
+	ArmourMat->SetScalarParameterValue(TEXT("Wet"), 0.5f);
+	MossMat = AshU::MakeMaterial(this, TEXT("M_Rock"), FLinearColor(0.09f, 0.11f, 0.035f));
+	MossMat->SetScalarParameterValue(TEXT("Tile"), 160.f);
+	MossMat->SetScalarParameterValue(TEXT("Rough"), 0.95f);
+	MossMat->SetScalarParameterValue(TEXT("Wet"), 0.15f);
+	for (UMaterialInstanceDynamic* Mat : {DeadMat.Get(), StoneMat.Get(), ArmourMat.Get(), MossMat.Get()})
+	{
+		// Texture coordinates follow the body, so the stone does not swim while the giant walks
+		Mat->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
+		Mat->SetVectorParameterValue(TEXT("LocalScale"), FLinearColor(Size, Size, Size));
+	}
 
 	// Hips and torso
 	Pelvis = Joint(GetRootComponent(), FVector(0.f, 0.f, ThighLen + ShinLen));
-	Block(Pelvis, FVector(0.f, 0.f, 60.f), FVector(480.f, 760.f, 300.f), false);
-	Block(Pelvis, FVector(0.f, 0.f, 190.f), FVector(620.f, 900.f, 60.f), true); // belt: a ledge to rest on
+	Block(Pelvis, FVector(0.f, 0.f, 60.f), FVector(480.f, 760.f, 300.f));
+	Block(Pelvis, FVector(0.f, 0.f, 190.f), FVector(620.f, 900.f, 60.f)); // belt: a ledge to rest on
 	Torso = Joint(Pelvis, FVector(0.f, 0.f, 200.f));
-	Block(Torso, FVector(-20.f, 0.f, 230.f), FVector(460.f, 700.f, 440.f), false);
-	Block(Torso, FVector(0.f, 0.f, 680.f), FVector(620.f, 1000.f, 500.f), false);
-	Block(Torso, FVector(40.f, 0.f, TorsoLen - 80.f), FVector(520.f, 760.f, 140.f), true);
-	for (int32 I = 0; I < 4; ++I) { Block(Torso, FVector(-330.f, 0.f, 170.f + 210.f * I), FVector(150.f, 130.f, 90.f), true); } // spine steps
-	for (const float Y : {-1.f, 1.f}) { Block(Torso, FVector(330.f, Y * 250.f, 700.f), FVector(60.f, 380.f, 340.f), true); }
+	Block(Torso, FVector(-20.f, 0.f, 230.f), FVector(460.f, 700.f, 440.f));
+	Block(Torso, FVector(0.f, 0.f, 680.f), FVector(620.f, 1000.f, 500.f));
+	Block(Torso, FVector(40.f, 0.f, TorsoLen - 80.f), FVector(520.f, 760.f, 140.f));
+	for (int32 I = 0; I < 4; ++I) { Block(Torso, FVector(-330.f, 0.f, 170.f + 210.f * I), FVector(150.f, 130.f, 90.f)); } // spine steps
+	for (const float Y : {-1.f, 1.f}) { Block(Torso, FVector(330.f, Y * 250.f, 700.f), FVector(60.f, 380.f, 340.f)); }
 
 	// Head: hollow-eyed crown
 	Skull = Joint(Torso, FVector(90.f, 0.f, TorsoLen));
-	Block(Skull, FVector(0.f, 0.f, 150.f), FVector(360.f, 340.f, 340.f), false);
-	Block(Skull, FVector(90.f, 0.f, 40.f), FVector(260.f, 260.f, 110.f), true);
+	Block(Skull, FVector(0.f, 0.f, 150.f), FVector(360.f, 340.f, 340.f));
+	Block(Skull, FVector(90.f, 0.f, 40.f), FVector(260.f, 260.f, 110.f));
 	for (int32 I = 0; I < 5; ++I)
 	{
 		const float A = (I - 2) * 0.62f;
-		Block(Skull, FVector(-150.f * FMath::Cos(A), 175.f * FMath::Sin(A), 380.f + 30.f * (I % 2)), FVector(50.f, 50.f, 190.f), true);
+		Block(Skull, FVector(-150.f * FMath::Cos(A), 175.f * FMath::Sin(A), 380.f + 30.f * (I % 2)), FVector(50.f, 50.f, 190.f));
 	}
-	for (const float Y : {-85.f, 85.f}) { AshU::AddBox(this, Skull, FVector(185.f, Y, 190.f) * Size, FVector(20.f, 70.f, 45.f) * Size, RuneMat, false); }
+	Dress(Pelvis, AshFigure::EPart::Pelvis);
+	Dress(Torso, AshFigure::EPart::Torso);
+	Dress(Skull, AshFigure::EPart::Skull);
 	EyeLight = NewObject<UPointLightComponent>(this);
 	EyeLight->SetMobility(EComponentMobility::Movable);
 	EyeLight->SetupAttachment(Skull);
 	EyeLight->SetRelativeLocation(FVector(420.f, 0.f, 180.f) * Size);
 	EyeLight->SetIntensityUnits(ELightUnits::Candelas);
 	EyeLight->SetLightColor(Rune);
-	EyeLight->SetAttenuationRadius(9000.f);
+	EyeLight->SetAttenuationRadius(6000.f);
+	EyeLight->SetMaxDrawDistance(40000.f);
+	EyeLight->SetMaxDistanceFadeRange(8000.f);
 	EyeLight->RegisterComponent();
 
 	for (int32 I = 0; I < 2; ++I)
 	{
 		const float Y = I ? 1.f : -1.f;
 		Thighs.Add(Joint(Pelvis, FVector(0.f, Y * 250.f, 0.f)));
-		Block(Thighs[I], FVector(0.f, 0.f, -ThighLen * 0.5f), FVector(300.f, 300.f, ThighLen), false);
-		Block(Thighs[I], FVector(60.f, Y * 40.f, -ThighLen * 0.45f), FVector(280.f, 300.f, 330.f), true);
+		Block(Thighs[I], FVector(0.f, 0.f, -ThighLen * 0.5f), FVector(300.f, 300.f, ThighLen));
+		Block(Thighs[I], FVector(60.f, Y * 40.f, -ThighLen * 0.45f), FVector(280.f, 300.f, 330.f));
 		Knees.Add(Joint(Thighs[I], FVector(0.f, 0.f, -ThighLen)));
-		Block(Knees[I], FVector(0.f, 0.f, -ShinLen * 0.5f), FVector(260.f, 260.f, ShinLen), false);
-		Block(Knees[I], FVector(70.f, 0.f, 20.f), FVector(260.f, 320.f, 220.f), true);
-		Block(Knees[I], FVector(70.f, 0.f, -ShinLen + 60.f), FVector(520.f, 380.f, 120.f), true);
+		Block(Knees[I], FVector(0.f, 0.f, -ShinLen * 0.5f), FVector(260.f, 260.f, ShinLen));
+		Block(Knees[I], FVector(70.f, 0.f, 20.f), FVector(260.f, 320.f, 220.f));
+		Block(Knees[I], FVector(70.f, 0.f, -ShinLen + 60.f), FVector(520.f, 380.f, 120.f));
+		Dress(Thighs[I], AshFigure::EPart::Thigh, I == 0);
+		Dress(Knees[I], AshFigure::EPart::Shin, I == 0);
 		Sigil(Knees[I], FVector(-140.f, 0.f, -ShinLen * 0.45f), FVector(90.f, 150.f, 230.f), InHealth * 0.35f, true); // calf
 
 		Shoulders.Add(Joint(Torso, FVector(0.f, Y * 640.f, 860.f)));
-		Block(Shoulders[I], FVector(0.f, 0.f, 60.f), FVector(480.f, 420.f, 260.f), true);
-		Block(Shoulders[I], FVector(0.f, 0.f, -340.f), FVector(240.f, 240.f, 640.f), false);
+		Block(Shoulders[I], FVector(0.f, 0.f, 60.f), FVector(480.f, 420.f, 260.f));
+		Block(Shoulders[I], FVector(0.f, 0.f, -340.f), FVector(240.f, 240.f, 640.f));
 		Elbows.Add(Joint(Shoulders[I], FVector(0.f, 0.f, -650.f)));
-		Block(Elbows[I], FVector(0.f, 0.f, -330.f), FVector(270.f, 270.f, 660.f), false);
-		Block(Elbows[I], FVector(0.f, 0.f, -740.f), FVector(380.f, 340.f, 300.f), true);
+		Block(Elbows[I], FVector(0.f, 0.f, -330.f), FVector(270.f, 270.f, 660.f));
+		Block(Elbows[I], FVector(0.f, 0.f, -740.f), FVector(380.f, 340.f, 300.f));
+		Dress(Shoulders[I], AshFigure::EPart::Shoulder, I == 0);
+		Dress(Elbows[I], AshFigure::EPart::Forearm, I == 0);
 	}
 	Sigil(Torso, FVector(-340.f, 210.f, 640.f), FVector(100.f, 210.f, 210.f), InHealth * 0.5f, false); // back
 	Sigil(Skull, FVector(0.f, 0.f, 345.f), FVector(170.f, 170.f, 70.f), InHealth * 0.5f, false);        // crown
@@ -137,7 +189,7 @@ void AAshColossus::Setup(AAshWorld* InWorld, const FString& InName, float InSize
 	WaveMesh->SetUsingAbsoluteLocation(true);
 	WaveMesh->SetUsingAbsoluteRotation(true);
 	WaveMesh->SetupAttachment(GetRootComponent());
-	WaveMesh->SetStaticMesh(AshU::CubeMesh());
+	WaveMesh->SetStaticMesh(AshFigure::Mesh(AshFigure::EPart::Shard));
 	WaveMesh->SetMaterial(0, RuneMat);
 	WaveMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	WaveMesh->RegisterComponent();
@@ -161,8 +213,7 @@ void AAshColossus::ResetFight()
 	for (FAshSigil& S : Sigils)
 	{
 		S.Health = S.Full;
-		S.Mesh->SetMaterial(0, RuneMat);
-		S.Light->SetVisibility(true);
+		PaintSigil(S, true);
 	}
 	Waves.Reset();
 	SetActorLocation(Home);
@@ -208,8 +259,7 @@ void AAshColossus::Damage(FAshSigil& S, float Amount)
 	const FVector At = S.Light->GetComponentLocation();
 	if (S.Health > 0.f) { return; }
 
-	S.Mesh->SetMaterial(0, DeadMat);
-	S.Light->SetVisibility(false);
+	PaintSigil(S, false);
 	Ash->Sfx(ash::ESfx::Break);
 	AAshBolt::Fire(GetWorld(), At, At + FVector(0.0, 0.0, 2500.0), Rune, 0.7f, 40.f, 25000.f, 15000.f);
 
@@ -329,7 +379,7 @@ void AAshColossus::Tick(float DeltaSeconds)
 		{
 			for (FAshSigil& S : Sigils)
 			{
-				if (S.bLeg) { S.Health = S.Full * 0.6f; S.Mesh->SetMaterial(0, RuneMat); S.Light->SetVisibility(true); }
+				if (S.bLeg) { S.Health = S.Full * 0.6f; PaintSigil(S, true); }
 			}
 			Rest = 1.5f;
 			Enter(EState::Walk);
@@ -351,8 +401,8 @@ void AAshColossus::Tick(float DeltaSeconds)
 
 	const float Pulse = 0.75f + 0.25f * FMath::Sin(GetWorld()->GetTimeSeconds() * 2.4f);
 	const float Awake = State == EState::Dormant ? 0.15f : State == EState::Dying ? FMath::Max(0.f, 1.f - StateTime * 0.4f) : State == EState::Hex ? 3.f : 1.f;
-	EyeLight->SetIntensity(4000.f * Awake * Pulse);
-	RuneMat->SetScalarParameterValue(TEXT("Power"), 14.f * Awake * Pulse);
+	EyeLight->SetIntensity(220.f * Awake * Pulse);
+	RuneMat->SetScalarParameterValue(TEXT("Power"), RunePower * Awake * Pulse);
 }
 
 void AAshColossus::Pose(float Dt)

@@ -37,10 +37,10 @@ private:
 
 	void OnForward(float V) { InForward = V; }
 	void OnRight(float V) { InRight = V; }
-	void OnTurn(float V) { AddControllerYawInput(V * 0.35f); }
-	void OnLook(float V) { AddControllerPitchInput(V * 0.35f); }
-	void OnTurnRate(float V) { AddControllerYawInput(V * 70.f * GetWorld()->GetDeltaSeconds()); }
-	void OnLookRate(float V) { AddControllerPitchInput(-V * 55.f * GetWorld()->GetDeltaSeconds()); }
+	void OnTurn(float V);
+	void OnLook(float V);
+	void OnTurnRate(float V);
+	void OnLookRate(float V);
 	void JumpPressed();
 	void SprintOn() { bSprint = true; }
 	void SprintOff() { bSprint = false; }
@@ -74,6 +74,7 @@ private:
 	UPROPERTY() TObjectPtr<UPointLightComponent> HandLight;
 	UPROPERTY() TObjectPtr<USceneComponent> Bow;
 	UPROPERTY() TObjectPtr<USceneComponent> Blade;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> SwordArm;
 
 	// Grip and mantle targets live in the space of the thing being held, so they follow a moving colossus
 	TWeakObjectPtr<UPrimitiveComponent> Hold;

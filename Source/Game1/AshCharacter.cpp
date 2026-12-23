@@ -2,6 +2,7 @@
 
 #include "AshColossus.h"
 #include "AshCombat.h"
+#include "AshFigureMeshes.h"
 #include "AshUtil.h"
 #include "AshWorld.h"
 #include "Camera/CameraComponent.h"
@@ -11,6 +12,10 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<float> CVarMouseSpeed(TEXT("ash.MouseSpeed"), 1.f, TEXT("Mouse and trackpad look speed"));
 
 namespace
 {
@@ -18,6 +23,13 @@ namespace
 	constexpr float Walk = 650.f;
 	constexpr float GravityScale = ash::move::Gravity / 9.8f;
 	const FLinearColor MagicBlue(0.35f, 0.65f, 1.f);
+	// Where the weapons rest in front of the camera, cm: low and to the sides, the middle of the screen stays clear
+	const FVector BowRest(58.f, -27.f, -29.f), BladeRest(60.f, 35.f, -30.f);
+	// The right wrist in the space of the sword, and the elbow in front of the camera: the forearm always joins the two
+	const FVector ArmWrist(-3.2f, 2.7f, -7.8f), ArmElbow(24.f, 43.f, -52.f);
+	// The rune that lights the way sits above the shoulder, away from the steel; a spell throws the light out in front of the hands
+	const FVector LightRest(-15.f, -25.f, 45.f), LightCast(120.f, -25.f, 10.f);
+	constexpr float LightIdle = 2.5f;
 }
 
 AAshCharacter::AAshCharacter()
@@ -60,38 +72,46 @@ void AAshCharacter::BeginPlay()
 		J->RegisterComponent();
 		return J;
 	};
-	auto Paint = [this](const FLinearColor& Color, float Rough)
+	auto Paint = [this](const TCHAR* Name, const FLinearColor& Color, float Rough, float Tile)
 	{
-		UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, TEXT("M_Pixel"), Color);
+		UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, Name, Color);
 		Mat->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
-		Mat->SetVectorParameterValue(TEXT("LocalScale"), FLinearColor(0.3f, 0.1f, 0.1f));
-		Mat->SetScalarParameterValue(TEXT("Texel"), 1.3f);
+		Mat->SetVectorParameterValue(TEXT("LocalScale"), FLinearColor(1.f, 1.f, 1.f));
 		Mat->SetScalarParameterValue(TEXT("Rough"), Rough);
+		Mat->SetScalarParameterValue(TEXT("Tile"), Tile);
 		return Mat;
 	};
-	UMaterialInstanceDynamic* Steel = Paint(FLinearColor(0.36f, 0.37f, 0.4f), 0.22f);
-	UMaterialInstanceDynamic* Leather = Paint(FLinearColor(0.03f, 0.025f, 0.025f), 0.8f);
-	UMaterialInstanceDynamic* Wood = Paint(FLinearColor(0.09f, 0.055f, 0.03f), 0.7f);
+	UMaterialInstanceDynamic* Steel = Paint(TEXT("M_Metal"), FLinearColor(0.46f, 0.46f, 0.47f), 0.34f, 32.f);
+	UMaterialInstanceDynamic* Leather = Paint(TEXT("M_Leather"), FLinearColor(0.075f, 0.045f, 0.028f), 0.65f, 14.f);
+	UMaterialInstanceDynamic* Wood = Paint(TEXT("M_Wood"), FLinearColor(0.13f, 0.075f, 0.04f), 0.55f, 36.f);
+	UMaterialInstanceDynamic* Cord = Paint(TEXT("M_Leather"), FLinearColor(0.36f, 0.31f, 0.23f), 0.8f, 6.f);
 	UMaterialInstanceDynamic* Rune = AshU::MakeMaterial(this, TEXT("M_PixelGlow"), MagicBlue);
-	auto Part = [this](USceneComponent* Parent, const FVector& C, const FVector& S, UMaterialInterface* Mat) { AshU::AddBox(this, Parent, C, S, Mat, false)->SetCastShadow(false); };
-
-	Bow = Joint(FVector(48.f, -22.f, -20.f));
-	Part(Bow, FVector(0.f, 0.f, 0.f), FVector(46.f, 4.f, 5.f), Wood);
-	Part(Bow, FVector(20.f, 0.f, 2.f), FVector(4.f, 40.f, 3.f), Steel);
-	Part(Bow, FVector(-12.f, 0.f, -6.f), FVector(16.f, 8.f, 9.f), Leather);
-	Part(Bow, FVector(8.f, 0.f, 4.f), FVector(24.f, 1.5f, 1.5f), Rune);
-	Blade = Joint(FVector(46.f, 28.f, -26.f));
-	Part(Blade, FVector(0.f, 0.f, 48.f), FVector(3.f, 12.f, 86.f), Steel);
-	Part(Blade, FVector(0.f, 0.f, 40.f), FVector(3.4f, 2.f, 60.f), Rune);
-	Part(Blade, FVector(0.f, 0.f, 4.f), FVector(5.f, 28.f, 4.f), Steel);
-	Part(Blade, FVector(0.f, 0.f, -10.f), FVector(4.f, 4.f, 24.f), Leather);
+	Rune->SetScalarParameterValue(TEXT("Power"), 1.8f);
+	auto Colour = [&](AshFigure::EMat Mat) -> UMaterialInterface*
+	{
+		switch (Mat)
+		{
+		case AshFigure::EMat::Leather: return Leather;
+		case AshFigure::EMat::Wood: return Wood;
+		case AshFigure::EMat::Cord: return Cord;
+		case AshFigure::EMat::Glow: return Rune;
+		default: return Steel;
+		}
+	};
+	Bow = Joint(BowRest);
+	AshFigure::Attach(this, Bow, AshFigure::EPart::Crossbow, FVector::ZeroVector, FVector::OneVector, false, Colour);
+	Blade = Joint(BladeRest);
+	AshFigure::Attach(this, Blade, AshFigure::EPart::Sword, FVector::ZeroVector, FVector::OneVector, false, Colour);
+	SwordArm = AshFigure::Attach(this, Camera, AshFigure::EPart::SwordArm, FVector::ZeroVector, FVector::OneVector, false, Colour);
 
 	HandLight = NewObject<UPointLightComponent>(this);
 	HandLight->SetMobility(EComponentMobility::Movable);
 	HandLight->SetupAttachment(Camera);
-	HandLight->SetRelativeLocation(FVector(60.f, -30.f, 5.f));
+	HandLight->SetRelativeLocation(LightRest);
 	HandLight->SetIntensityUnits(ELightUnits::Candelas);
-	HandLight->SetIntensity(6.f);
+	HandLight->SetIntensity(LightIdle);
+	HandLight->SetSourceRadius(6.f); // softens its highlight on the blade
+	HandLight->SetCastShadows(false); // only while a spell flares, see TickView
 	HandLight->SetLightColor(MagicBlue);
 	HandLight->SetAttenuationRadius(2500.f);
 	HandLight->RegisterComponent();
@@ -100,6 +120,12 @@ void AAshCharacter::BeginPlay()
 void AAshCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 {
 	Super::SetupPlayerInputComponent(Input);
+	// Take the mouse at once, without a first click in the window
+	if (APlayerController* Player = Cast<APlayerController>(GetController()))
+	{
+		Player->SetInputMode(FInputModeGameOnly());
+		Player->SetShowMouseCursor(false);
+	}
 	Input->BindAxis(TEXT("Forward"), this, &AAshCharacter::OnForward);
 	Input->BindAxis(TEXT("Right"), this, &AAshCharacter::OnRight);
 	Input->BindAxis(TEXT("Turn"), this, &AAshCharacter::OnTurn);
@@ -121,12 +147,22 @@ void AAshCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindAction(TEXT("Sword"), IE_Pressed, this, &AAshCharacter::Sword);
 }
 
+void AAshCharacter::OnTurn(float V)
+{
+	static bool bSeen = false;
+	if (V != 0.f && !bSeen) { bSeen = true; UE_LOG(LogTemp, Display, TEXT("[Ash] mouse movement arrives")); }
+	AddControllerYawInput(V * CVarMouseSpeed.GetValueOnGameThread());
+}
+void AAshCharacter::OnLook(float V) { AddControllerPitchInput(V * CVarMouseSpeed.GetValueOnGameThread()); }
+void AAshCharacter::OnTurnRate(float V) { AddControllerYawInput(V * 70.f * GetWorld()->GetDeltaSeconds()); }
+void AAshCharacter::OnLookRate(float V) { AddControllerPitchInput(-V * 55.f * GetWorld()->GetDeltaSeconds()); }
+
 AAshWorld* AAshCharacter::Ash() const { return AAshWorld::Get(GetWorld()); }
 
 AActor* AAshCharacter::GetFooting() const
 {
 	if (State == EState::Grip || State == EState::Mantle) { return Hold.IsValid() ? Hold->GetOwner() : nullptr; }
-	const UPrimitiveComponent* Base = GetCharacterMovement()->GetMovementBase();
+	const UActorComponent* Base = Cast<UActorComponent>(GetCharacterMovement()->GetMovementBaseObject());
 	return Base ? Base->GetOwner() : nullptr;
 }
 
@@ -569,13 +605,18 @@ void AAshCharacter::TickView(float Dt)
 
 	const FVector Swing(0.f, FMath::Sin(Bob) * 1.6f * Sway, FMath::Abs(FMath::Cos(Bob)) * -1.8f * Sway);
 	const float Hang = State == EState::Grip ? -14.f : 0.f;
-	Bow->SetRelativeLocation(FVector(48.f - Kick * 2.f, -22.f, -20.f + Hang * 2.f) + Swing);
-	Bow->SetRelativeRotation(FRotator(Kick * 2.f, 4.f, 0.f));
+	Bow->SetRelativeLocation(BowRest + FVector(-Kick * 2.f, 0.f, Hang * 2.f) + Swing);
+	Bow->SetRelativeRotation(FRotator(2.f + Kick * 2.f, 6.f, 0.f));
 	const float Cut = FMath::Clamp(SwordTime / 0.34f, 0.f, 1.f); // 0 raised .. 1 back to rest
 	const float Arc = FMath::Sin(Cut * UE_PI);
-	Blade->SetRelativeLocation(FVector(46.f + 22.f * Arc, 28.f - 26.f * Arc, -26.f + 10.f * Arc) + Swing);
-	Blade->SetRelativeRotation(FRotator(-14.f - 78.f * Arc, 0.f, 16.f - 50.f * Arc));
+	Blade->SetRelativeLocation(BladeRest + FVector(8.f * Arc, -33.f * Arc, 14.f * Arc) + Swing);
+	Blade->SetRelativeRotation(FRotator(-34.f - 58.f * Arc, -6.f + 6.f * Arc, 8.f - 42.f * Arc));
+	const FVector Hand = Blade->GetRelativeTransform().TransformPosition(ArmWrist);
+	SwordArm->SetRelativeLocationAndRotation(Hand, (ArmElbow - Hand).Rotation());
 
 	LightKick = FMath::FInterpTo(LightKick, 0.f, Dt, 7.f);
-	HandLight->SetIntensity(6.f + 1.2f * FMath::Sin(Time * 9.f) + LightKick);
+	const float Flare = FMath::Clamp((LightKick - 30.f) / 60.f, 0.f, 1.f);
+	HandLight->SetRelativeLocation(FMath::Lerp(LightRest, LightCast, static_cast<double>(Flare)));
+	HandLight->SetCastShadows(LightKick > 40.f); // the flash throws shadows, the steady glow is too weak to need them
+	HandLight->SetIntensity(LightIdle * (1.f + 0.2f * FMath::Sin(Time * 9.f)) + LightKick);
 }

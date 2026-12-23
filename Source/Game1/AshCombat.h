@@ -11,7 +11,7 @@ class UProjectileMovementComponent;
 class USphereComponent;
 class UStaticMeshComponent;
 
-/** Pixel lightning: a jagged chain of glowing cubes with real shadow-casting lights along it. */
+/** Lightning: a jagged chain of glowing links with real shadow-casting lights along it. */
 UCLASS()
 class GAME1_API AAshBolt : public AActor
 {
@@ -65,6 +65,7 @@ public:
 private:
 	UPROPERTY() TObjectPtr<USphereComponent> Body;
 	UPROPERTY() TObjectPtr<UPointLightComponent> Glow;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Figure;
 	FVector Home = FVector::ZeroVector, Speed = FVector::ZeroVector;
 	float Health = 30.f, Bite = 0.f, Clock = 0.f;
 };

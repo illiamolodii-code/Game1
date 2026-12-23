@@ -2,6 +2,7 @@
 
 #include "AshCharacter.h"
 #include "AshColossus.h"
+#include "AshFigureMeshes.h"
 #include "AshUtil.h"
 #include "AshWorld.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -55,7 +56,7 @@ void AAshBolt::Fire(UWorld* InWorld, const FVector& From, const FVector& To, con
 	Bolt->Power = Candelas;
 	UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(Bolt, TEXT("M_PixelGlow"), Color);
 	Mat->SetScalarParameterValue(TEXT("Power"), 60.f);
-	Bolt->Chain->SetStaticMesh(AshU::CubeMesh());
+	Bolt->Chain->SetStaticMesh(AshFigure::Mesh(AshFigure::EPart::Arc));
 	Bolt->Chain->SetMaterial(0, Mat);
 
 	const FVector Span = To - From;
@@ -127,13 +128,14 @@ void AAshProjectile::Launch(AActor* Shooter, EAshShot InKind, const FVector& Fro
 	Shot->Body->IgnoreActorWhenMoving(Shooter, true);
 
 	FLinearColor Color(1.f, 0.75f, 0.35f);
-	FVector Size(70.f, 5.f, 5.f);
+	AshFigure::EPart Shape = AshFigure::EPart::Quarrel;
+	float Size = 1.f;
 	float Candelas = 40.f, LightRadius = 1200.f;
-	if (InKind == EAshShot::Fireball) { Color = FLinearColor(1.f, 0.38f, 0.07f); Size = FVector(38.f); Candelas = 700.f; LightRadius = 4500.f; }
-	if (InKind == EAshShot::Hex) { Color = FLinearColor(0.75f, 0.15f, 1.f); Size = FVector(90.f); Candelas = 900.f; LightRadius = 5000.f; }
+	if (InKind == EAshShot::Fireball) { Color = FLinearColor(1.f, 0.38f, 0.07f); Shape = AshFigure::EPart::Orb; Size = 0.42f; Candelas = 700.f; LightRadius = 4500.f; }
+	if (InKind == EAshShot::Hex) { Color = FLinearColor(0.75f, 0.15f, 1.f); Shape = AshFigure::EPart::Orb; Size = 0.95f; Candelas = 900.f; LightRadius = 5000.f; }
 	UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(Shot, TEXT("M_PixelGlow"), Color);
 	Mat->SetScalarParameterValue(TEXT("Power"), 25.f);
-	AshU::AddBox(Shot, Shot->Body, FVector::ZeroVector, Size, Mat, false)->SetCastShadow(false);
+	AshFigure::Attach(Shot, Shot->Body, Shape, FVector::ZeroVector, FVector(Size), false, [Mat](AshFigure::EMat) -> UMaterialInterface* { return Mat; });
 	Shot->Glow = AddLight(Shot, Shot->Body, Color, Candelas, LightRadius, InKind != EAshShot::Quarrel);
 	Shot->FinishSpawning(At);
 }
@@ -190,18 +192,28 @@ void AAshWraith::BeginPlay()
 	Home = GetActorLocation();
 	Clock = FMath::FRandRange(0.f, 6.f);
 	const FLinearColor Red(1.f, 0.1f, 0.05f);
-	UMaterialInstanceDynamic* Bone = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(0.45f, 0.42f, 0.34f));
-	Bone->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
-	Bone->SetScalarParameterValue(TEXT("Texel"), 6.f);
-	UMaterialInstanceDynamic* Cloth = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(0.02f, 0.02f, 0.025f));
+	auto Paint = [this](const TCHAR* Name, const FLinearColor& Color, float Rough, float Tile)
+	{
+		UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, Name, Color);
+		Mat->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
+		Mat->SetVectorParameterValue(TEXT("LocalScale"), FLinearColor(1.f, 1.f, 1.f));
+		Mat->SetScalarParameterValue(TEXT("Rough"), Rough);
+		Mat->SetScalarParameterValue(TEXT("Tile"), Tile);
+		return Mat;
+	};
+	UMaterialInstanceDynamic* Bone = Paint(TEXT("M_Rock"), FLinearColor(0.42f, 0.37f, 0.28f), 0.7f, 70.f);
+	Bone->SetScalarParameterValue(TEXT("Wet"), 0.15f);
+	UMaterialInstanceDynamic* Cloth = Paint(TEXT("M_Leather"), FLinearColor(0.022f, 0.022f, 0.026f), 0.9f, 45.f);
 	UMaterialInstanceDynamic* Eyes = AshU::MakeMaterial(this, TEXT("M_PixelGlow"), Red);
-	Eyes->SetScalarParameterValue(TEXT("Power"), 30.f);
-	AshU::AddBox(this, Body, FVector(0.f, 0.f, 10.f), FVector(62.f, 56.f, 60.f), Bone, false);
-	AshU::AddBox(this, Body, FVector(12.f, 0.f, -34.f), FVector(40.f, 40.f, 22.f), Bone, false);
-	for (const float Y : {-15.f, 15.f}) { AshU::AddBox(this, Body, FVector(31.f, Y, 14.f), FVector(6.f, 15.f, 13.f), Eyes, false); }
-	for (int32 I = 0; I < 5; ++I) { AshU::AddBox(this, Body, FVector(-45.f - 26.f * I, 0.f, -8.f * I), FVector(34.f, 70.f - 12.f * I, 60.f - 10.f * I), Cloth, false); }
-	Glow = AddLight(this, Body, Red, 120.f, 1800.f, true);
+	Eyes->SetScalarParameterValue(TEXT("Power"), 14.f);
+	Figure = AshFigure::Attach(this, Body, AshFigure::EPart::Wraith, FVector::ZeroVector, FVector::OneVector, true, [&](AshFigure::EMat Mat) -> UMaterialInterface*
+	{
+		return Mat == AshFigure::EMat::Bone ? Bone : Mat == AshFigure::EMat::Glow ? Eyes : Cloth;
+	});
+	Glow = AddLight(this, Body, Red, 9.f, 1500.f, true);
 	Glow->SetRelativeLocation(FVector(70.f, 0.f, 10.f));
+	Glow->SetMaxDrawDistance(12000.f);
+	Glow->SetMaxDistanceFadeRange(3000.f);
 }
 
 void AAshWraith::Tick(float DeltaSeconds)
@@ -225,6 +237,8 @@ void AAshWraith::Tick(float DeltaSeconds)
 	if (Hit.bBlockingHit) { Speed = FVector::VectorPlaneProject(Speed, Hit.ImpactNormal) + Hit.ImpactNormal * 200.0; }
 	const FVector Face = bHunt ? Hero->GetActorLocation() - Here : Speed;
 	SetActorRotation(FMath::RInterpTo(GetActorRotation(), Face.Rotation(), DeltaSeconds, 5.f));
+
+	Figure->SetRelativeRotation(FRotator(5.f * FMath::Sin(Clock * 1.9f), 0.f, 7.f * FMath::Sin(Clock * 1.3f))); // hangs and sways
 
 	if (bHunt && Range < 170.0 && Bite <= 0.f)
 	{

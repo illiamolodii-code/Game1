@@ -1,4 +1,4 @@
-"""Runs when the editor starts. Creates the game's materials once, if they are missing."""
+"""Runs when the editor starts. Imports textures and builds materials that are missing or older than ash_materials.VERSION."""
 import unreal
 
 _handle = None
@@ -12,4 +12,5 @@ def _tick(_dt):
     ash_materials.build()
 
 
-_handle = unreal.register_slate_post_tick_callback(_tick)
+if "-game" not in unreal.SystemLibrary.get_command_line().lower():  # editor only
+    _handle = unreal.register_slate_post_tick_callback(_tick)

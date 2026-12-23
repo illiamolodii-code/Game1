@@ -16,7 +16,7 @@ namespace ash
 struct V2 { float X = 0, Y = 0; };
 struct V3 { float X = 0, Y = 0, Z = 0; };
 
-enum class EMat : uint8_t { Stone, Dark, Bark, Leaf, Rock, Count };
+enum class EMat : uint8_t { Stone, Dark, Count };
 
 struct FBox3
 {
@@ -25,6 +25,14 @@ struct FBox3
 	float Yaw = 0;   // degrees
 	EMat Mat = EMat::Stone;
 	float Top() const { return C.Z + S.Z * 0.5f; }
+};
+
+struct FProp // a tree or a boulder standing on the ground
+{
+	V3 P;            // foot
+	float Size = 1;  // tree height or boulder width
+	float Yaw = 0;   // degrees
+	bool bTree = true;
 };
 
 // ---------------------------------------------------------------- movement budget
@@ -240,7 +248,7 @@ struct FWorld
 	{
 		const V2 P{X, Y};
 		float G = Smooth((RoadDist(P) - 1.6f) / 3.f);
-		ForLandmarks([&](const FLandmark& L) { G *= 0.12f + 0.88f * Smooth((Dist(P, L.P) - L.R * 0.75f) / (L.R * 0.5f)); });
+		ForLandmarks([&](const FLandmark& L) { G *= 0.4f + 0.6f * Smooth((Dist(P, L.P) - L.R * 0.75f) / (L.R * 0.5f)); });
 		G *= Smooth((Dist(P, LakeP) - LakeR + 2.f) / 8.f) * (1.f - Clamp01(Canyon(P) * 4.f));
 		G *= Smooth((Normal(X, Y).Z - 0.74f) / 0.14f);
 		return G * Smooth((Fbm(X / 55.f, Y / 55.f, Seed + 9, 2) + 0.75f) / 0.5f);
@@ -381,10 +389,10 @@ struct FWorld
 		return Out;
 	}
 
-	// ---- procedural scatter. Trees are blocky silhouettes: one trunk, stacked crowns.
-	std::vector<FBox3> Nature() const
+	// ---- procedural scatter
+	std::vector<FProp> Nature() const
 	{
-		std::vector<FBox3> Out;
+		std::vector<FProp> Out;
 		const float Cell = 13.f;
 		const int N = static_cast<int>(1350.f / Cell);
 		for (int IY = -N; IY <= N; ++IY)
@@ -397,22 +405,9 @@ struct FWorld
 				const bool bTree = Roll < (Wood > 0.12f ? 0.62f : 0.022f);
 				const bool bRock = !bTree && Roll > 0.975f;
 				if ((!bTree && !bRock) || !IsClear(P, 7.f)) { continue; }
-				const float NZ = Normal(P.X, P.Y).Z;
-				if (NZ < 0.8f) { continue; }
-				const float Z = Height(P.X, P.Y), K = Hash01(IX, IY, Seed + 6), Yaw = 90.f * Hash01(IX, IY, Seed + 7);
-				if (bRock)
-				{
-					const float S = 1.2f + 4.f * K * K;
-					Out.push_back({{P.X, P.Y, Z + S * 0.2f}, {S * 1.3f, S, S * 0.9f}, Yaw, EMat::Rock});
-					continue;
-				}
-				const float H = 6.f + 7.f * K;
-				Out.push_back({{P.X, P.Y, Z + H * 0.2f}, {0.7f, 0.7f, H * 0.5f + 1.f}, Yaw, EMat::Bark});
-				for (int I = 0; I < 4; ++I)
-				{
-					const float W = (I == 0 ? 0.42f : 0.52f - 0.13f * I) * H;
-					Out.push_back({{P.X + 0.5f * (Hash01(IX, I, 3) - 0.5f), P.Y + 0.5f * (Hash01(IY, I, 4) - 0.5f), Z + H * (0.42f + 0.17f * I)}, {W, W, H * 0.2f}, Yaw + 27.f * I, EMat::Leaf});
-				}
+				if (Normal(P.X, P.Y).Z < 0.8f) { continue; }
+				const float K = Hash01(IX, IY, Seed + 6);
+				Out.push_back({{P.X, P.Y, Height(P.X, P.Y)}, bTree ? 6.f + 9.f * K : 1.2f + 4.f * K * K, 360.f * Hash01(IX, IY, Seed + 7), bTree});
 			}
 		}
 		return Out;

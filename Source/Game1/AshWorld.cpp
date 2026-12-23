@@ -3,6 +3,7 @@
 #include "AshCharacter.h"
 #include "AshColossus.h"
 #include "AshCombat.h"
+#include "AshNatureMeshes.h"
 #include "AshSynthComponent.h"
 #include "AshUtil.h"
 #include "Components/DirectionalLightComponent.h"
@@ -17,9 +18,24 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
-#include "MeshDescriptionBuilder.h"
 #include "ProceduralMeshComponent.h"
-#include "StaticMeshAttributes.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "DynamicRHI.h"
+#include "RHIStats.h"
+#include "RenderTimer.h"
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
+
+static TAutoConsoleVariable<int32> CVarRenderLines(TEXT("ash.RenderLines"), 0, TEXT("Pixel rows on screen: fewer rows, bigger pixels. 0 = as the quality mode says."));
+static TAutoConsoleVariable<int32> CVarQuality(TEXT("ash.Quality"), 1, TEXT("0 = speed, 1 = balance, 2 = beauty"));
+
+// What the three modes mean, as console commands. No anti-aliasing and nearest upscaling: hard square pixels.
+static const struct { int32 Lines; const TCHAR* Commands; } AshModes[] = {
+	{240, TEXT("sg.GlobalIlluminationQuality 1;sg.ReflectionQuality 2;sg.ShadowQuality 2")},
+	{240, TEXT("sg.GlobalIlluminationQuality 2;sg.ReflectionQuality 2;sg.ShadowQuality 2")},
+	{360, TEXT("sg.GlobalIlluminationQuality 3;sg.ReflectionQuality 3;sg.ShadowQuality 3")}};
+static const TCHAR* const AshPixels = TEXT("r.AntiAliasingMethod 0;r.Upscale.Quality 0;");
 
 namespace
 {
@@ -47,11 +63,15 @@ AAshWorld::AAshWorld()
 	}
 
 	Sun->SetRelativeRotation(FRotator(-24.f, 205.f, 0.f)); // low, from behind the peaks: long shadows, backlit grass
-	Sun->SetLightColor(FLinearColor(1.f, 0.83f, 0.55f));
+	Sun->SetLightColor(FLinearColor(0.50f, 0.70f, 1.f)); // the moon: the world lives in an eternal night
 	Sun->LightSourceAngle = 1.2f;
+	Sun->LightSourceSoftAngle = 5.f; // behind clouds: a soft path of light on water, not a hard dot
+	Sun->SetSpecularScale(0.6f);
 	Sun->SetVolumetricScatteringIntensity(1.6f);
 	Flash->SetLightColor(FLinearColor(0.68f, 0.8f, 1.f));
 	Flash->SetIntensity(0.f);
+	Flash->ForwardShadingPriority = 0;
+	Sun->ForwardShadingPriority = 1;
 	Flash->SetVolumetricScatteringIntensity(2.f);
 	Sky->bRealTimeCapture = true; // the sky dome lights the world and shows up in reflections
 
@@ -63,7 +83,7 @@ AAshWorld::AAshWorld()
 
 AAshWorld* AAshWorld::Get(const UWorld* InWorld)
 {
-	if (InWorld) { for (TActorIterator<AAshWorld> It(InWorld); It; ++It) { return *It; } }
+	if (InWorld) { TActorIterator<AAshWorld> It(InWorld); if (It) { return *It; } }
 	return nullptr;
 }
 
@@ -115,8 +135,9 @@ void AAshWorld::Build()
 	BuildTerrain();
 	BuildBoxes();
 
-	MakeRing(Near, 9, 14.f, 0.95f, MakeClump(16, 75.f, 125.f, 5.5f), bGrassShadows);
-	MakeRing(Far, 9, 42.f, 2.7f, MakeClump(14, 170.f, 120.f, 17.f), false);
+	GrassMat = AshU::MakeMaterial(this, TEXT("M_PixelGrass"), FLinearColor(0.35f, 0.3f, 0.1f));
+	MakeRing(Near, 9, 10.f, 0.6f, AshMesh::GrassClump(this, GrassMat, 12, 46.f, 110.f, 4.f, 0), bGrassShadows);
+	MakeRing(Far, 9, 42.f, 2.1f, AshMesh::GrassClump(this, GrassMat, 14, 150.f, 105.f, 13.f, 1), false);
 	const FVector Eye = GetSpawnTransform().GetLocation();
 	UpdateRing(Near, Eye, MAX_int32);
 	UpdateRing(Far, Eye, MAX_int32);
@@ -181,11 +202,11 @@ void AAshWorld::BuildLook()
 	S.bOverride_ReflectionMethod = true;
 	S.ReflectionMethod = EReflectionMethod::Lumen;
 	S.bOverride_LumenReflectionQuality = true;
-	S.LumenReflectionQuality = 2.f;
+	S.LumenReflectionQuality = 1.f;
 	S.bOverride_LumenFinalGatherLightingUpdateSpeed = true;
-	S.LumenFinalGatherLightingUpdateSpeed = 4.f; // bounced light has to keep up with lightning
+	S.LumenFinalGatherLightingUpdateSpeed = 2.f; // bounced light has to keep up with lightning
 	S.bOverride_LumenSceneLightingUpdateSpeed = true;
-	S.LumenSceneLightingUpdateSpeed = 4.f;
+	S.LumenSceneLightingUpdateSpeed = 1.f;
 	S.bOverride_BloomIntensity = true;
 	S.BloomIntensity = 0.8f;
 	S.bOverride_VignetteIntensity = true;
@@ -208,8 +229,7 @@ void AAshWorld::EndPlay(const EEndPlayReason::Type Reason)
 
 void AAshWorld::BuildTerrain()
 {
-	TerrainMat = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(1.f, 1.f, 1.f));
-	TerrainMat->SetScalarParameterValue(TEXT("Texel"), 12.f);
+	TerrainMat = AshU::MakeMaterial(this, TEXT("M_Ground"), FLinearColor(1.f, 1.f, 1.f));
 	TerrainMat->SetScalarParameterValue(TEXT("Puddles"), 1.f);
 	WetMats.Add(TerrainMat);
 
@@ -226,54 +246,42 @@ void AAshWorld::BuildTerrain()
 			const int32 N = Mid < 1180.f ? 60 : 20; // 4 m or 12 m cells
 			const float Step = ChunkSize / N;
 
-			TArray<FVector> Grid;
-			Grid.Reserve((N + 1) * (N + 1));
-			for (int32 Y = 0; Y <= N; ++Y)
-			{
-				for (int32 X = 0; X <= N; ++X)
-				{
-					const float WX = X0 + X * Step, WY = Y0 + Y * Step;
-					Grid.Emplace(WX * M, WY * M, Core.Height(WX, WY) * M);
-				}
-			}
-
+			// One shared vertex per grid point with the true slope of the height field: smooth hills, no seams between chunks
 			TArray<FVector> Verts, Normals;
 			TArray<int32> Tris;
 			TArray<FLinearColor> Colors;
-			auto Quad = [&](const FVector& A, const FVector& B, const FVector& C, const FVector& D, const FVector& Nrm, const FLinearColor& Col)
+			const auto Point = [&](int32 X, int32 Y, float Drop)
 			{
-				const int32 I = Verts.Num();
-				Verts.Append({A, B, C, D});
-				for (int32 K = 0; K < 4; ++K) { Normals.Add(Nrm); Colors.Add(Col); }
-				Tris.Append({I, I + 2, I + 1, I + 1, I + 2, I + 3});
+				const float WX = X0 + X * Step, WY = Y0 + Y * Step;
+				const ash::V3 Slope = Core.Normal(WX, WY);
+				const FLinearColor Dirt(0.15f, 0.125f, 0.085f), Field(0.27f, 0.23f, 0.085f), Rock(0.17f, 0.165f, 0.15f);
+				const float Cliff = FMath::Clamp((0.8f - Slope.Z) * 6.f, 0.f, 1.f);
+				Verts.Emplace(WX * M, WY * M, (Core.Height(WX, WY) - Drop) * M);
+				Normals.Emplace(Slope.X, Slope.Y, Slope.Z);
+				Colors.Add(FMath::Lerp(FMath::Lerp(Dirt, Field, Core.Grass(WX, WY)), Rock, Cliff));
+				return Verts.Num() - 1;
 			};
+			for (int32 Y = 0; Y <= N; ++Y) { for (int32 X = 0; X <= N; ++X) { Point(X, Y, 0.f); } }
 			for (int32 Y = 0; Y < N; ++Y)
 			{
 				for (int32 X = 0; X < N; ++X)
 				{
-					const FVector A = Grid[Y * (N + 1) + X], B = Grid[Y * (N + 1) + X + 1], C = Grid[(Y + 1) * (N + 1) + X], D = Grid[(Y + 1) * (N + 1) + X + 1];
-					// One normal per cell: hard facets catch the light like chiselled stone
-					const FVector Nrm = FVector::CrossProduct(D - A, C - B).GetSafeNormal();
-					const float WX = X0 + (X + 0.5f) * Step, WY = Y0 + (Y + 0.5f) * Step;
-					const float G = Core.Grass(WX, WY);
-					const FLinearColor Dirt(0.15f, 0.125f, 0.085f), Field(0.27f, 0.23f, 0.085f), Rock(0.17f, 0.165f, 0.15f);
-					const FLinearColor Ground = FMath::Lerp(Dirt, Field, G);
-					const float Cliff = FMath::Clamp((0.8f - static_cast<float>(Nrm.Z)) * 6.f, 0.f, 1.f);
-					Quad(A, B, C, D, Nrm, FMath::Lerp(Ground, Rock, Cliff));
+					const int32 A = Y * (N + 1) + X, B = A + 1, C = A + N + 1, D = C + 1;
+					Tris.Append({A, C, B, B, C, D});
 				}
 			}
-			const FVector Down(0.f, 0.f, -SkirtDepth * M);
-			const FLinearColor SkirtCol(0.17f, 0.15f, 0.1f);
+			const auto Skirt = [&](int32 XA, int32 YA, int32 XB, int32 YB)
+			{
+				const int32 A = YA * (N + 1) + XA, B = YB * (N + 1) + XB;
+				const int32 C = Point(XA, YA, SkirtDepth), D = Point(XB, YB, SkirtDepth);
+				Tris.Append({A, B, C, B, D, C});
+			};
 			for (int32 K = 0; K < N; ++K)
 			{
-				const FVector A0 = Grid[K], A1 = Grid[K + 1];
-				const FVector B0 = Grid[N * (N + 1) + K], B1 = Grid[N * (N + 1) + K + 1];
-				const FVector C0 = Grid[K * (N + 1)], C1 = Grid[(K + 1) * (N + 1)];
-				const FVector D0 = Grid[K * (N + 1) + N], D1 = Grid[(K + 1) * (N + 1) + N];
-				Quad(A0 + Down, A1 + Down, A0, A1, FVector(0.f, 0.f, 1.f), SkirtCol);
-				Quad(B0, B1, B0 + Down, B1 + Down, FVector(0.f, 0.f, 1.f), SkirtCol);
-				Quad(C0 + Down, C0, C1 + Down, C1, FVector(0.f, 0.f, 1.f), SkirtCol);
-				Quad(D0, D0 + Down, D1, D1 + Down, FVector(0.f, 0.f, 1.f), SkirtCol);
+				Skirt(K, 0, K + 1, 0);
+				Skirt(K + 1, N, K, N);
+				Skirt(0, K + 1, 0, K);
+				Skirt(N, K, N, K + 1);
 			}
 
 			UProceduralMeshComponent* Chunk = NewObject<UProceduralMeshComponent>(this);
@@ -296,43 +304,110 @@ void AAshWorld::BuildTerrain()
 void AAshWorld::BuildBoxes()
 {
 	constexpr int32 NumMats = static_cast<int32>(ash::EMat::Count);
-	struct FLook { FLinearColor Color; float Rough; float Texel; float Brick; };
-	const FLook Looks[NumMats] = {
-		{FLinearColor(0.31f, 0.29f, 0.24f), 0.7f, 7.f, 60.f},     // Stone
-		{FLinearColor(0.115f, 0.11f, 0.11f), 0.5f, 7.f, 85.f},    // Dark
-		{FLinearColor(0.085f, 0.06f, 0.04f), 0.9f, 7.f, 0.f},     // Bark
-		{FLinearColor(0.075f, 0.09f, 0.035f), 0.85f, 22.f, 0.f},  // Leaf
-		{FLinearColor(0.2f, 0.195f, 0.175f), 0.75f, 9.f, 0.f}};   // Rock
-
-	TArray<FTransform> Boxes[NumMats];
-	auto Collect = [&Boxes](const std::vector<ash::FBox3>& In)
+	const auto Paint = [this](const TCHAR* Name, const FLinearColor& Color, float Rough, float Tile, float Puddles)
 	{
-		for (const ash::FBox3& B : In)
-		{
-			Boxes[static_cast<int32>(B.Mat)].Emplace(FRotator(0.f, B.Yaw, 0.f), FVector(B.C.X, B.C.Y, B.C.Z) * M, FVector(B.S.X, B.S.Y, B.S.Z));
-		}
-	};
-	Collect(Core.Structures());
-	Collect(Core.Nature());
-
-	for (int32 K = 0; K < NumMats; ++K)
-	{
-		UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, TEXT("M_Pixel"), Looks[K].Color);
-		Mat->SetScalarParameterValue(TEXT("Rough"), Looks[K].Rough);
-		Mat->SetScalarParameterValue(TEXT("Texel"), Looks[K].Texel);
-		Mat->SetScalarParameterValue(TEXT("Brick"), Looks[K].Brick);
-		Mat->SetScalarParameterValue(TEXT("Puddles"), K <= 1 ? 1.f : 0.f);
+		UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(this, Name, Color);
+		Mat->SetScalarParameterValue(TEXT("Rough"), Rough);
+		Mat->SetScalarParameterValue(TEXT("Tile"), Tile);
+		Mat->SetScalarParameterValue(TEXT("Puddles"), Puddles);
 		WetMats.Add(Mat);
-
+		return Mat;
+	};
+	const auto Place = [this](UStaticMesh* Mesh, const TArray<FTransform>& At, bool bCollide) -> UInstancedStaticMeshComponent*
+	{
+		if (At.IsEmpty()) { return nullptr; }
 		UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(this);
 		Ism->SetMobility(EComponentMobility::Movable);
-		Ism->SetStaticMesh(AshU::CubeMesh());
-		Ism->SetMaterial(0, Mat);
+		Ism->SetStaticMesh(Mesh);
 		Ism->SetupAttachment(GetRootComponent());
-		if (K == static_cast<int32>(ash::EMat::Leaf)) { Ism->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
-		else { Ism->SetCollisionProfileName(TEXT("BlockAll")); }
-		Ism->RegisterComponent();
-		Ism->AddInstances(Boxes[K], false);
+		if (bCollide) { Ism->SetCollisionProfileName(TEXT("BlockAll")); }
+		else { Ism->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
+		return Ism;
+	};
+
+	// Ruins: every box of the layout becomes masonry, a slab or a pillar built at its true size
+	UMaterialInterface* Masonry[NumMats] = {
+		Paint(TEXT("M_Stone"), FLinearColor(0.31f, 0.29f, 0.24f), 0.7f, 260.f, 1.f),
+		Paint(TEXT("M_Stone"), FLinearColor(0.15f, 0.145f, 0.14f), 0.55f, 260.f, 1.f)};
+	struct FPile { UStaticMesh* Mesh = nullptr; TArray<FTransform> At; };
+	TMap<uint64, FPile> Piles[NumMats];
+	int32 Index = 0;
+	for (const ash::FBox3& B : Core.Structures())
+	{
+		const int32 K = static_cast<int32>(B.Mat);
+		const AshMesh::FStonePick Pick = AshMesh::PickStone(FVector(B.S.X, B.S.Y, B.S.Z), B.Mat == ash::EMat::Dark, Index++);
+		FPile& Pile = Piles[K].FindOrAdd(Pick.Key());
+		if (!Pile.Mesh) { Pile.Mesh = AshMesh::Stone(this, Masonry[K], Pick); }
+		Pile.At.Emplace(FRotator(0.f, B.Yaw, 0.f), FVector(B.C.X, B.C.Y, B.C.Z) * M, Pick.Scale);
+	}
+	for (const TMap<uint64, FPile>& Kind : Piles)
+	{
+		for (const TPair<uint64, FPile>& Pair : Kind)
+		{
+			if (UInstancedStaticMeshComponent* Ism = Place(Pair.Value.Mesh, Pair.Value.At, true))
+			{
+				Ism->RegisterComponent();
+				Ism->AddInstances(Pair.Value.At, false);
+			}
+		}
+	}
+
+	// Forest and boulders, split into chunks so that distant trees can switch to a cheap model.
+	// Small scattered things stay out of the Lumen scene: capturing them cost half of the frame.
+	constexpr int32 Kinds = 3;
+	constexpr float Chunk = 150.f, NearTrees = 110.f, FarTrees = 2600.f;
+	UMaterialInterface* Bark = Paint(TEXT("M_Bark"), FLinearColor(0.16f, 0.125f, 0.095f), 0.9f, 120.f, 0.f);
+	UMaterialInterface* Leaf = Paint(TEXT("M_Leaf"), FLinearColor(0.10f, 0.125f, 0.05f), 0.85f, 100.f, 0.f);
+	UMaterialInterface* Boulder = Paint(TEXT("M_Rock"), FLinearColor(0.23f, 0.225f, 0.2f), 0.75f, 300.f, 0.f);
+	UStaticMesh *TreeNear[Kinds], *TreeFar[Kinds], *Rocks[Kinds];
+	for (int32 V = 0; V < Kinds; ++V)
+	{
+		TreeNear[V] = AshMesh::Conifer(this, Bark, Leaf, V);
+		TreeFar[V] = AshMesh::ConiferFar(this, Bark, Leaf, V);
+		Rocks[V] = AshMesh::Rock(this, Boulder, V);
+	}
+	struct FCell { TArray<FTransform> Trees, Stones, Trunks; };
+	TMap<FIntPoint, FCell> Cells;
+	for (const ash::FProp& P : Core.Nature())
+	{
+		FCell& Cell = Cells.FindOrAdd(FIntPoint(FMath::FloorToInt32(P.P.X / Chunk), FMath::FloorToInt32(P.P.Y / Chunk)));
+		const FVector At(P.P.X * M, P.P.Y * M, P.P.Z * M);
+		const FRotator Turn(0.f, P.Yaw, 0.f);
+		if (P.bTree)
+		{
+			Cell.Trees.Emplace(Turn, At - FVector(0.f, 0.f, 15.f), FVector(P.Size)); // the model is 100 units tall
+			Cell.Trunks.Emplace(Turn, At + FVector(0.f, 0.f, P.Size * 35.f), FVector(0.6f, 0.6f, P.Size * 0.7f));
+		}
+		else { Cell.Stones.Emplace(Turn, At + FVector(0.f, 0.f, P.Size * 20.f), FVector(1.3f, 1.f, 0.9f) * P.Size); }
+	}
+	for (const TPair<FIntPoint, FCell>& Pair : Cells)
+	{
+		const int32 V = static_cast<int32>(GetTypeHash(Pair.Key) % Kinds);
+		const auto Scatter = [&](UStaticMesh* Mesh, const TArray<FTransform>& At, float From, float To, bool bCollide, bool bShadow)
+		{
+			UInstancedStaticMeshComponent* Ism = Place(Mesh, At, bCollide);
+			if (!Ism) { return; }
+			Ism->bAffectDynamicIndirectLighting = false;
+			Ism->bAffectDistanceFieldLighting = false;
+			Ism->SetCastShadow(bShadow);
+			Ism->MinDrawDistance = From * M;
+			Ism->LDMaxDrawDistance = To * M;
+			Ism->RegisterComponent();
+			Ism->AddInstances(At, false);
+		};
+		Scatter(TreeNear[V], Pair.Value.Trees, 0.f, NearTrees, false, true);
+		Scatter(TreeFar[V], Pair.Value.Trees, NearTrees, FarTrees, false, false);
+		Scatter(Rocks[V], Pair.Value.Stones, 0.f, 900.f, true, true);
+		// Trunks collide through plain hidden boxes, the crown lets the player through
+		if (UInstancedStaticMeshComponent* Trunk = Place(AshU::CubeMesh(), Pair.Value.Trunks, true))
+		{
+			Trunk->SetVisibility(false);
+			Trunk->SetCastShadow(false);
+			Trunk->bAffectDynamicIndirectLighting = false;
+			Trunk->bAffectDistanceFieldLighting = false;
+			Trunk->RegisterComponent();
+			Trunk->AddInstances(Pair.Value.Trunks, false);
+		}
 	}
 
 	// Shrines at the end of every climb
@@ -362,62 +437,12 @@ void AAshWorld::BuildBoxes()
 }
 
 // ------------------------------------------------------------------------------------------- grass
-UStaticMesh* AAshWorld::MakeClump(int32 Blades, float Radius, float Height, float Width)
-{
-	if (!GrassMat) { GrassMat = AshU::MakeMaterial(this, TEXT("M_PixelGrass"), FLinearColor(0.35f, 0.3f, 0.1f)); }
-
-	FMeshDescription Desc;
-	FStaticMeshAttributes Attributes(Desc);
-	Attributes.Register();
-	FMeshDescriptionBuilder Builder;
-	Builder.SetMeshDescription(&Desc);
-	Builder.EnablePolyGroups();
-	Builder.SetNumUVLayers(1);
-	const FPolygonGroupID Group = Builder.AppendPolygonGroup();
-
-	FRandomStream Rng(Blades * 31);
-	for (int32 B = 0; B < Blades; ++B)
-	{
-		const float A = Rng.FRandRange(0.f, 2.f * UE_PI), R = Radius * FMath::Sqrt(Rng.FRand()), Face = Rng.FRandRange(0.f, UE_PI);
-		const FVector Foot(R * FMath::Cos(A), R * FMath::Sin(A), -25.f);
-		const FVector Side(FMath::Cos(Face), FMath::Sin(Face), 0.f);
-		const FVector Lean(Rng.FRandRange(-32.f, 32.f), Rng.FRandRange(-32.f, 32.f), 0.f);
-		const float H = Height * Rng.FRandRange(0.55f, 1.1f), Tone = Rng.FRand();
-		const FVector Nrm = (FVector::CrossProduct(Side, FVector::UpVector) * 0.5f + FVector::UpVector).GetSafeNormal();
-
-		// Three stepped rectangles per blade: pixel edges instead of a smooth taper
-		for (int32 S = 0; S < 3; ++S)
-		{
-			const float T0 = S / 3.f, T1 = (S + 1) / 3.f, W = Width * (1.f - 0.3f * S) * 0.5f;
-			FVertexInstanceID Ids[4];
-			for (int32 K = 0; K < 4; ++K)
-			{
-				const float T = K < 2 ? T0 : T1;
-				const FVector P = Foot + Lean * T * T + FVector(0.f, 0.f, H * T) + Side * ((K & 1) ? W : -W);
-				Ids[K] = Builder.AppendInstance(Builder.AppendVertex(P));
-				Builder.SetInstanceNormal(Ids[K], Nrm);
-				Builder.SetInstanceUV(Ids[K], FVector2D(K & 1, T), 0);
-				Builder.SetInstanceColor(Ids[K], FVector4f(T, Tone, 0.f, 1.f));
-			}
-			Builder.AppendTriangle(Ids[0], Ids[2], Ids[1], Group);
-			Builder.AppendTriangle(Ids[1], Ids[2], Ids[3], Group);
-		}
-	}
-
-	UStaticMesh* Clump = NewObject<UStaticMesh>(this);
-	Clump->GetStaticMaterials().Add(FStaticMaterial(GrassMat));
-	UStaticMesh::FBuildMeshDescriptionsParams Params;
-	Params.bBuildSimpleCollision = false;
-	Params.bFastBuild = true;
-	Clump->BuildFromMeshDescriptions({&Desc}, Params);
-	return Clump;
-}
-
 void AAshWorld::MakeRing(FAshGrassRing& Ring, int32 InCount, float InCell, float InSpacing, UStaticMesh* InMesh, bool bShadow)
 {
 	Ring.Count = InCount;
 	Ring.Cell = InCell;
 	Ring.Spacing = InSpacing;
+	Ring.bShadow = bShadow;
 	Ring.Where.Init(FIntPoint(MAX_int32, MAX_int32), InCount * InCount);
 	for (int32 I = 0; I < InCount * InCount; ++I)
 	{
@@ -427,8 +452,10 @@ void AAshWorld::MakeRing(FAshGrassRing& Ring, int32 InCount, float InCell, float
 		Ism->SetMaterial(0, GrassMat);
 		Ism->SetupAttachment(GetRootComponent());
 		Ism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Ism->SetCastShadow(bShadow);
+		Ism->SetCastShadow(false);
+		Ism->WorldPositionOffsetDisableDistance = 7000; // wind is not visible further away
 		Ism->bAffectDistanceFieldLighting = false;
+		Ism->bAffectDynamicIndirectLighting = false;
 		Ism->RegisterComponent();
 		Ring.Comps.Add(Ism);
 	}
@@ -444,8 +471,10 @@ int32 AAshWorld::UpdateRing(FAshGrassRing& Ring, const FVector& Eye, int32 Budge
 		{
 			// Every cell owns a fixed slot, so walking only rebuilds the cells that enter the ring
 			const int32 Slot = ((Y % Ring.Count + Ring.Count) % Ring.Count) * Ring.Count + (X % Ring.Count + Ring.Count) % Ring.Count;
+			const bool bShadow = Ring.bShadow && FMath::Abs(X - EX) <= 1 && FMath::Abs(Y - EY) <= 1;
+			if (Ring.Comps[Slot]->CastShadow != bShadow) { Ring.Comps[Slot]->SetCastShadow(bShadow); }
 			if (Ring.Where[Slot] == FIntPoint(X, Y)) { continue; }
-			if (Budget-- <= 0) { return 0; }
+			if (--Budget < 0) { continue; }
 			Ring.Where[Slot] = FIntPoint(X, Y);
 
 			TArray<FTransform> Clumps;
@@ -467,18 +496,18 @@ int32 AAshWorld::UpdateRing(FAshGrassRing& Ring, const FVector& Eye, int32 Budge
 			Ring.Comps[Slot]->AddInstances(Clumps, false);
 		}
 	}
-	return Budget;
+	return FMath::Max(Budget, 0);
 }
 
 // ------------------------------------------------------------------------------------------- weather
-void AAshWorld::Strike(const FVector& Eye)
+void AAshWorld::Strike(const FVector& Eye, float Bearing)
 {
-	const float A = FMath::FRandRange(0.f, 2.f * UE_PI), D = FMath::FRandRange(9000.f, 55000.f);
+	const float A = Bearing >= 0.f ? Bearing : FMath::FRandRange(0.f, 2.f * UE_PI), D = Bearing >= 0.f ? 30000.f : FMath::FRandRange(9000.f, 55000.f);
 	FVector Hit = Eye + FVector(FMath::Cos(A) * D, FMath::Sin(A) * D, 0.f);
 	Hit.Z = GroundZ(Hit);
 	const FVector From = Hit + FVector(FMath::FRandRange(-9000.f, 9000.f), FMath::FRandRange(-9000.f, 9000.f), 60000.f);
 	// Local light at the strike point, plus one directional flash for the whole landscape
-	AAshBolt::Fire(GetWorld(), From, Hit, FLinearColor(0.68f, 0.8f, 1.f), 0.55f, 160.f, 900000.f, 60000.f);
+	AAshBolt::Fire(GetWorld(), From, Hit, FLinearColor(0.68f, 0.8f, 1.f), 0.55f, 160.f, 220000.f, 60000.f);
 	const FVector Dir = (Eye - (Hit + FVector(0.f, 0.f, D * 0.6f + 6000.f))).GetSafeNormal();
 	Flash->SetWorldRotation(Dir.Rotation());
 	FlashAge = 0.f;
@@ -513,8 +542,8 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	Sun->SetIntensity(FMath::Lerp(SunLux, StormSunLux, Storm));
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
-	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.34f, 0.3f, 0.19f), FLinearColor(0.035f, 0.037f, 0.036f), Storm);
-	Fog->SetFogInscatteringColor(Haze + FLinearColor(0.35f, 0.42f, 0.6f) * F);
+	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.013f, 0.021f, 0.042f), Storm);
+	Fog->SetFogInscatteringColor(Haze + FLinearColor(0.07f, 0.10f, 0.17f) * F);
 	Fog->SetFogDensity(FMath::Lerp(0.013f, 0.028f, Storm));
 
 	const float Wet = FMath::Lerp(BaseWetness, 1.f, Storm);
@@ -559,15 +588,151 @@ void AAshWorld::Tick(float DeltaSeconds)
 		}
 	}
 
-	// Square pixels: render few lines, scale up without filtering
+	TickShots(DeltaSeconds, Hero);
+	TickBench(DeltaSeconds);
+
+	const int32 Mode = FMath::Clamp(CVarQuality.GetValueOnGameThread(), 0, 2);
+	if (Mode != ActiveMode && GEngine)
+	{
+		ActiveMode = Mode;
+		TArray<FString> List;
+		(FString(AshPixels) + AshModes[Mode].Commands).ParseIntoArray(List, TEXT(";"));
+		for (const FString& Command : List) { GEngine->Exec(GetWorld(), *Command); }
+	}
+
+	// Render few lines and scale them up by a whole number, so that every pixel is an equal square
 	FVector2D View(0.0, 0.0);
 	if (GEngine && GEngine->GameViewport) { GEngine->GameViewport->GetViewportSize(View); }
 	if (View.Y > 1.0)
 	{
-		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage")))
+		static IConsoleVariable* const CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.ScreenPercentage"));
+		if (CVar)
 		{
-			const float Want = FMath::Clamp(100.f * PixelLines / static_cast<float>(View.Y), 10.f, 100.f);
+			const int32 Lines = CVarRenderLines.GetValueOnGameThread() > 0 ? CVarRenderLines.GetValueOnGameThread() : AshModes[Mode].Lines;
+			const float Want = FMath::Clamp(100.f / FMath::Max(1, FMath::RoundToInt32(View.Y / Lines)), 8.f, 100.f);
 			if (!FMath::IsNearlyEqual(CVar->GetFloat(), Want, 0.05f)) { CVar->Set(Want, ECVF_SetByCode); }
 		}
 	}
+}
+
+// Look check without a human: run the game with -AshShots, it saves views to Saved/Shots and quits.
+void AAshWorld::TickShots(float Dt, AAshCharacter* Hero)
+{
+	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("AshShots"));
+	if (!bEnabled || !Hero->GetController()) { return; }
+
+	// Four calm views around the spawn point, the first two again in a storm, then meadow, forest, colossus, wraith,
+	// the lake and a lightning strike over it
+	constexpr int32 Count = 12;
+	constexpr float Warmup = 12.f, Step = 4.f;
+	const float T = Clock - Warmup;
+	const int32 View = FMath::Clamp(FMath::FloorToInt32(T / Step), 0, Count - 1);
+	static float StartYaw = Hero->GetControlRotation().Yaw;
+	Hero->GetController()->SetControlRotation(FRotator(View == 1 ? -18.f : 0.f, StartYaw + (View % 4) * 90.f, 0.f));
+	Storm = View == 4 || View == 5 || View == 11 ? 1.f : FMath::Min(Storm, 0.25f);
+	static int32 Stage = 0;
+	if (View >= 6)
+	{
+		const ash::FLandmark& Arena = ash::Arenas[0];
+		const ash::FLandmark& Ruin = ash::Ruins[0];
+		FVector2D At(-60.0, -200.0), Look(400.0, 0.0);
+		if (View == 7)
+		{
+			static const FVector2D Wood = [this] {
+				FVector2D Best(300.0, 0.0);
+				float Most = -1.f;
+				for (const ash::FProp& P : Core.Nature())
+				{
+					const float W = ash::Fbm(P.P.X / 170.f, P.P.Y / 170.f, static_cast<uint32>(Seed) + 4u, 3);
+					if (P.bTree && W > Most && FMath::Abs(P.P.X) < 700.f && FMath::Abs(P.P.Y) < 700.f) { Most = W; Best = FVector2D(P.P.X + 4.0, P.P.Y + 4.0); }
+				}
+				return Best;
+			}();
+			At = Wood;
+		}
+		if (View == 8) { At = FVector2D(Arena.P.X - 48.0, Arena.P.Y); Look = FVector2D(Arena.P.X, Arena.P.Y); }
+		if (View == 9) { Look = FVector2D(Ruin.P.X + 22.0 * FMath::Cos(Ruin.P.X), Ruin.P.Y + 22.0 * FMath::Sin(Ruin.P.X)); At = Look + FVector2D(9.0, 0.0); }
+		if (View >= 10)
+		{
+			const FVector2D Lake(ash::LakeP.X, ash::LakeP.Y), Across = (FVector2D(ash::Peaks[0].P.X, ash::Peaks[0].P.Y) - Lake).GetSafeNormal();
+			At = Lake - Across * (ash::LakeR - 2.0);
+			Look = Lake;
+			static bool bStruck = false;
+			if (View == 11 && !bStruck && T - View * Step > Step - 1.2f)
+			{
+				bStruck = true;
+				Strike(Hero->GetActorLocation(), static_cast<float>(FMath::Atan2(Across.Y, Across.X)) + 0.12f);
+			}
+		}
+		if (Stage != View)
+		{
+			Stage = View;
+			Hero->SetActorLocation(FVector(At.X * M, At.Y * M, Core.Height(At.X, At.Y) * M + 130.0), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Look.Y - At.Y, Look.X - At.X));
+		Hero->GetController()->SetControlRotation(FRotator(View == 8 || View == 9 ? 12.0 : -3.0, Yaw, 0.0));
+	}
+	if (T < 0.f) { return; }
+
+	++ShotFrames;
+	ShotTime += Dt;
+	if (ShotIndex <= View && T - View * Step > Step - 1.f)
+	{
+		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / FString::Printf(TEXT("Shots/view%d.png"), View));
+		FScreenshotRequest::RequestScreenshot(Path, true, false);
+		UE_LOG(LogTemp, Display, TEXT("[Ash] shot %d, %.1f fps on average"), View, ShotFrames / FMath::Max(ShotTime, 0.001f));
+		ShotIndex = View + 1;
+		ShotFrames = 0;
+		ShotTime = 0.f;
+	}
+	if (T > Count * Step + 1.f) { FPlatformMisc::RequestExit(false); }
+}
+
+// Cost of every effect in one run: -AshBench=<file>. Each line is "name|command;command", timed for a few seconds.
+void AAshWorld::TickBench(float Dt)
+{
+	static TArray<FString> Lines;
+	static bool bEnabled = [] {
+		FString File;
+		return FParse::Value(FCommandLine::Get(), TEXT("AshBench="), File) && FFileHelper::LoadFileToStringArray(Lines, *File);
+	}();
+	if (!bEnabled) { return; }
+
+	constexpr float Warmup = 8.f, Settle = 1.5f, Measure = 2.5f;
+	static int32 Line = -1, Frames = 0;
+	static float Time = 0.f;
+	static double Gpu = 0.0, Game = 0.0, Draw = 0.0;
+	if (Clock < Warmup) { return; }
+	const auto Begin = [this](int32 Index)
+	{
+		Line = Index; Time = 0.f; Frames = 0; Gpu = Game = Draw = 0.0;
+		if (!Lines.IsValidIndex(Line)) { FPlatformMisc::RequestExit(false); bEnabled = false; return; }
+		FString Name, Commands;
+		if (!Lines[Line].Split(TEXT("|"), &Name, &Commands)) { return; }
+		TArray<FString> List;
+		Commands.ParseIntoArray(List, TEXT(";"));
+		for (const FString& Command : List) { GEngine->Exec(GetWorld(), *Command); }
+	};
+	if (Line < 0)
+	{
+		// -AshMeadow measures the heaviest place, tall grass to the horizon, instead of the spawn point
+		AAshCharacter* Hero = Cast<AAshCharacter>(UGameplayStatics::GetPlayerPawn(this, 0));
+		if (Hero && FParse::Param(FCommandLine::Get(), TEXT("AshMeadow")))
+		{
+			Hero->SetActorLocation(FVector(-60.0 * M, -200.0 * M, Core.Height(-60.f, -200.f) * M + 130.0), false, nullptr, ETeleportType::TeleportPhysics);
+			if (Hero->GetController()) { Hero->GetController()->SetControlRotation(FRotator(-3.0, 23.5, 0.0)); }
+		}
+		Begin(0);
+		return;
+	}
+	Time += Dt;
+	if (Time < Settle) { return; }
+	++Frames;
+	Gpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+	Game += FPlatformTime::ToMilliseconds(GGameThreadTime);
+	Draw += FPlatformTime::ToMilliseconds(GRenderThreadTime);
+	if (Time < Settle + Measure) { return; }
+	UE_LOG(LogTemp, Display, TEXT("[Ash] bench %-28s %6.1f fps  gpu %5.1f  game %4.1f  draw %4.1f ms"), *Lines[Line].Left(Lines[Line].Find(TEXT("|"))),
+		Frames / (Time - Settle), Gpu / Frames, Game / Frames, Draw / Frames);
+	Begin(Line + 1);
 }

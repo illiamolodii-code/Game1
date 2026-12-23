@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AshFigureMeshes.h"
 #include "GameFramework/Actor.h"
 #include "AshColossus.generated.h"
 
@@ -12,10 +13,12 @@ class UPointLightComponent;
 class UPrimitiveComponent;
 class UStaticMeshComponent;
 
-/** A sigil is a weak point: a glowing block set into the body. */
+/** A sigil is a weak point: a carved, glowing rune disc set into the body. */
 struct FAshSigil
 {
-	UStaticMeshComponent* Mesh = nullptr; // kept alive by the owning actor
+	UStaticMeshComponent* Mesh = nullptr; // hidden box that takes the hits; kept alive by the owning actor
+	UStaticMeshComponent* Visual = nullptr;
+	int32 GlowSlot = 0;
 	UPointLightComponent* Light = nullptr;
 	float Health = 0.f, Full = 0.f;
 	bool bLeg = false;
@@ -29,7 +32,7 @@ struct FAshShockwave
 };
 
 /**
- * Colossus built from blocks. The fight is one rule in three steps:
+ * Colossus: hidden boxes for collision, sculpted stone from AshFigure for the eye. The fight is one rule in three steps:
  *  1. Break both leg sigils from the ground (any weapon). The giant kneels.
  *  2. Climb it. Any surface can be gripped; it keeps moving and tries to shake you off.
  *  3. Break the back and crown sigils with the sword.
@@ -67,7 +70,10 @@ private:
 	};
 
 	USceneComponent* Joint(USceneComponent* Parent, const FVector& At);
-	UStaticMeshComponent* Block(USceneComponent* Parent, const FVector& Centre, const FVector& Size, bool bArmour);
+	/** Invisible box to stand on, climb and hit. */
+	void Block(USceneComponent* Parent, const FVector& Centre, const FVector& Size);
+	UStaticMeshComponent* Dress(USceneComponent* Parent, AshFigure::EPart Part, bool bMirror = false);
+	void PaintSigil(FAshSigil& S, bool bAlive);
 	void Sigil(USceneComponent* Parent, const FVector& Centre, const FVector& Size, float InHealth, bool bLeg);
 	void Damage(FAshSigil& S, float Amount);
 	void Enter(EState Next);
@@ -88,6 +94,9 @@ private:
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> WaveMesh;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RuneMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> DeadMat;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> StoneMat;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> ArmourMat;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> MossMat;
 	UPROPERTY() TObjectPtr<UPointLightComponent> EyeLight;
 
 	TArray<FAshSigil> Sigils;

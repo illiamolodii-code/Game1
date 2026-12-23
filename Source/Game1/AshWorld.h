@@ -25,6 +25,7 @@ struct FAshGrassRing
 	int32 Count = 0;        // cells per side
 	float Cell = 0.f;       // metres
 	float Spacing = 0.f;    // metres between clumps
+	bool bShadow = false;   // only the cells around the player cast shadows: the whole ring cost a third of the frame
 	TArray<UInstancedStaticMeshComponent*> Comps; // kept alive by the owning actor
 	TArray<FIntPoint> Where;
 };
@@ -60,13 +61,11 @@ public:
 
 	/** Changes trees, rocks, ruins and fine relief. The map itself is authored in AshWorldCore.h. */
 	UPROPERTY(EditAnywhere, Category = "Ash|World") int32 Seed = 1337;
-	/** Internal vertical resolution. Lower means bigger pixels. */
-	UPROPERTY(EditAnywhere, Category = "Ash|Look", meta = (ClampMin = 120)) int32 PixelLines = 400;
 	/** Overall brightness in stops. */
 	UPROPERTY(EditAnywhere, Category = "Ash|Look") float Exposure = 0.f;
-	UPROPERTY(EditAnywhere, Category = "Ash|Light") float SunLux = 5.f;
-	UPROPERTY(EditAnywhere, Category = "Ash|Light") float StormSunLux = 0.7f;
-	UPROPERTY(EditAnywhere, Category = "Ash|Light") float LightningLux = 45.f;
+	UPROPERTY(EditAnywhere, Category = "Ash|Light") float SunLux = 2.6f;
+	UPROPERTY(EditAnywhere, Category = "Ash|Light") float StormSunLux = 0.95f;
+	UPROPERTY(EditAnywhere, Category = "Ash|Light") float LightningLux = 18.f;
 	/** 0 = matte world, 1 = soaked stone and mirror puddles. Storms push it to 1. */
 	UPROPERTY(EditAnywhere, Category = "Ash|Light") float BaseWetness = 0.45f;
 	UPROPERTY(EditAnywhere, Category = "Ash|Performance") bool bGrassShadows = true;
@@ -82,11 +81,12 @@ private:
 	void BuildTerrain();
 	void BuildBoxes();
 	void BuildLook();
-	UStaticMesh* MakeClump(int32 Blades, float Radius, float Height, float Width);
 	void MakeRing(FAshGrassRing& Ring, int32 InCount, float InCell, float InSpacing, UStaticMesh* InMesh, bool bShadow);
 	int32 UpdateRing(FAshGrassRing& Ring, const FVector& Eye, int32 Budget);
 	void TickWeather(float Dt, const AAshCharacter* Hero);
-	void Strike(const FVector& Eye);
+	void Strike(const FVector& Eye, float Bearing = -1.f);
+	void TickShots(float Dt, AAshCharacter* Hero);
+	void TickBench(float Dt);
 
 	UPROPERTY() TObjectPtr<UDirectionalLightComponent> Sun;
 	UPROPERTY() TObjectPtr<UDirectionalLightComponent> Flash;
@@ -108,4 +108,7 @@ private:
 	TArray<float> Thunder; // countdowns: sound travels slower than light
 	float Storm = 0.f, NextStrike = 6.f, FlashAge = 99.f, Clock = 0.f, OldScreenPercentage = 0.f;
 	bool bBuilt = false;
+	int32 ActiveMode = -1;
+	int32 ShotIndex = 0, ShotFrames = 0;
+	float ShotTime = 0.f;
 };

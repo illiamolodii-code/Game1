@@ -80,7 +80,7 @@ int main()
 	float G = 0; int N = 0;
 	for (float X = -900; X < 900; X += 25) { for (float Y = -900; Y < 900; Y += 25) { G += W.Grass(X, Y); ++N; } }
 	const auto Nat = W.Nature();
-	std::printf("grass cover %.0f%%, structures %zu boxes, nature %zu boxes\n", 100 * G / N, W.Structures().size(), Nat.size());
+	std::printf("grass cover %.0f%%, structures %zu boxes, nature %zu props\n", 100 * G / N, W.Structures().size(), Nat.size());
 	CHECK(G / N > 0.4f, "too little grass");
 	CHECK(FWorld(1337).Nature().size() == Nat.size(), "not deterministic");
 

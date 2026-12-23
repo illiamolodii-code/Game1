@@ -8,7 +8,7 @@ public class Game1 : ModuleRules
 		bUseUnity = false;
 		PublicIncludePaths.Add(ModuleDirectory);
 		PublicDependencyModuleNames.AddRange(new[] {
-			"Core", "CoreUObject", "Engine", "InputCore", "Slate", "SlateCore", "AudioMixer",
-			"ProceduralMeshComponent", "MeshDescription", "StaticMeshDescription" });
+			"Core", "CoreUObject", "Engine", "InputCore", "RHI", "RenderCore", "Slate", "SlateCore", "AudioMixer",
+			"ProceduralMeshComponent", "MeshConversion", "MeshDescription", "StaticMeshDescription" });
 	}
 }

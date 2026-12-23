@@ -1,18 +1,94 @@
-"""Builds every material in /Game/Ash from code. There are no textures: all pixels are computed.
+"""Imports the baked textures and builds every material in /Game/Ash from code.
 
-Rebuild after editing this file, in the editor's Output Log (Python):
+The images in Art/Textures come from Tools/bake_textures.cpp. Changed images are imported again by themselves.
+After editing a material here, raise VERSION: the next editor start rebuilds everything. Or, in the Output Log (Python):
     import ash_materials, importlib; importlib.reload(ash_materials); ash_materials.build(force=True)
+
+How parameters read, for all surface materials:
+    Color  average albedo of the surface (the texture only adds variation around it), linear, about 0.05 .. 0.4
+    Rough  average dry roughness; Wet pulls it down to a glossy film
+    Tile   centimetres per texture repeat
+    Texels pixels per texture repeat: surfaces are drawn as crisp square texels, like Devil Daggers, under modern light
+    Vertex colour: R = baked occlusion, G = tone (white = neutral). M_Pixel and M_Ground multiply by RGB instead.
 """
+import hashlib
+import os
+
 import unreal
 
+VERSION = "16"
 ROOT = "/Game/Ash"
+ART = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Art", "Textures")
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
 MP = unreal.MaterialProperty
-F1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
-F3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+CT = unreal.CustomMaterialOutputType
+F1, F2, F3 = CT.CMOT_FLOAT1, CT.CMOT_FLOAT2, CT.CMOT_FLOAT3
+TAG = "AshVersion"
+
+# ------------------------------------------------------------------------------------------------ textures
+SETS = ("Ground", "Moss", "Rock", "Stone", "Bark", "Metal", "Leather", "Wood")
+TEXTURES = [f"T_{s}_{k}" for s in SETS for k in "ANM"] + ["T_Needles_A", "T_Noise", "T_Water_N"]
 
 
+def _kind(name):
+    return "raw" if name == "T_Noise" else name[-1]
+
+
+def import_textures(force=False):
+    for name in TEXTURES:
+        file = os.path.join(ART, name + ".png")
+        path = f"{ROOT}/{name}"
+        if not os.path.exists(file):
+            if not EAL.does_asset_exist(path):
+                unreal.log_error(f"[Ash] {file} is missing: run Tools/bake_textures.cpp")
+            continue
+        with open(file, "rb") as f:
+            stamp = hashlib.md5(f.read()).hexdigest() + "-5"
+        if not force and EAL.does_asset_exist(path) and EAL.get_metadata_tag(EAL.load_asset(path), TAG) == stamp:
+            continue
+        task = unreal.AssetImportTask()
+        for key, value in dict(filename=file, destination_path=ROOT, destination_name=name, automated=True,
+                               replace_existing=True, save=False).items():
+            task.set_editor_property(key, value)
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        tex = EAL.load_asset(path)
+        if not tex:
+            unreal.log_error(f"[Ash] texture {name} was not imported")
+            continue
+        kind = _kind(name)
+        settings = unreal.TextureCompressionSettings
+        tex.set_editor_property("compression_settings", {
+            "A": settings.TC_DEFAULT, "N": settings.TC_NORMALMAP, "M": settings.TC_MASKS,
+            "raw": settings.TC_VECTOR_DISPLACEMENTMAP}[kind])  # uncompressed: block artefacts would band the sky
+        tex.set_editor_property("srgb", kind == "A")
+        tex.set_editor_property("flip_green_channel", False)   # green already points down the image, as Unreal expects
+        tex.set_editor_property("lod_group", unreal.TextureGroup.TEXTUREGROUP_WORLD_NORMAL_MAP if kind == "N"
+                                else unreal.TextureGroup.TEXTUREGROUP_WORLD)
+        tex.set_editor_property("never_stream", True)          # about 30 MB in all: sharp from the first frame, no pop-in
+        if name == "T_Needles_A":  # keep the needles from thinning out in small mips
+            tex.set_editor_property("do_scale_mips_for_alpha_coverage", True)
+            tex.set_editor_property("alpha_coverage_thresholds", unreal.Vector4(0, 0, 0, 0.4))
+            tex.set_editor_property("address_x", unreal.TextureAddress.TA_CLAMP)
+            tex.set_editor_property("address_y", unreal.TextureAddress.TA_CLAMP)
+        if kind == "M" and name != "T_Metal_M":  # bumps too small to see become roughness: wet surfaces shine without sparkling
+            tex.set_editor_property("composite_texture", EAL.load_asset(path[:-1] + "N"))
+            tex.set_editor_property("composite_texture_mode", unreal.CompositeTextureMode.CTM_NORMAL_ROUGHNESS_TO_GREEN)
+        EAL.set_metadata_tag(tex, TAG, stamp)
+        EAL.save_loaded_asset(tex)
+        unreal.log(f"[Ash] texture {name} imported")
+
+
+def averages():
+    out = {}
+    with open(os.path.join(ART, "averages.txt")) as f:
+        for line in f:
+            name, *v = line.split()
+            out[name] = [float(x) for x in v]
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ graph helper
 class Graph:
     """Tiny helper around MaterialEditingLibrary. Most of the logic lives in HLSL custom nodes."""
 
@@ -46,6 +122,18 @@ class Graph:
     def num(self, name, value):
         return self.node(unreal.MaterialExpressionScalarParameter, parameter_name=name, default_value=value)
 
+    def tex(self, name):
+        t = unreal.MaterialSamplerType
+        kind = {"A": t.SAMPLERTYPE_COLOR, "N": t.SAMPLERTYPE_NORMAL, "M": t.SAMPLERTYPE_MASKS,
+                "raw": t.SAMPLERTYPE_LINEAR_COLOR}[_kind(name)]
+        asset = EAL.load_asset(f"{ROOT}/{name}")
+        if not asset:
+            raise RuntimeError(f"texture {name} is missing")
+        return self.node(unreal.MaterialExpressionTextureObject, texture=asset, sampler_type=kind)
+
+    def set3(self, name, prefix):
+        return {f"{prefix}{k}": self.tex(f"T_{name}_{k}") for k in "ANM"}
+
     def world_pos(self):
         # Large-world coordinates have to become plain floats before custom HLSL can use them.
         return self.node(unreal.MaterialExpressionTruncateLWC, self.node(unreal.MaterialExpressionWorldPosition))
@@ -55,7 +143,18 @@ class Graph:
                          transform_source_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD,
                          transform_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL)
 
-    def hlsl(self, prop, out, code, **inputs):
+    def normal(self):
+        return self.node(unreal.MaterialExpressionVertexNormalWS)
+
+    def time(self):
+        return self.node(unreal.MaterialExpressionTime)
+
+    def vcol(self):
+        n = self.node(unreal.MaterialExpressionVertexColor)
+        return n
+
+    def hlsl(self, prop, out, code, extra=(), **inputs):
+        """One custom node. extra = [(material property, type, name)]: further results the code assigns by name."""
         n = MEL.create_material_expression(self.mat, unreal.MaterialExpressionCustom, -250, self.y)
         self.y += 60
         pins = []
@@ -65,137 +164,408 @@ class Graph:
             pins.append(pin)
         n.set_editor_property("inputs", pins)
         n.set_editor_property("output_type", out)
+        outs = []
+        for _, kind, name in extra:
+            o = unreal.CustomOutput()
+            o.set_editor_property("output_name", name)
+            o.set_editor_property("output_type", kind)
+            outs.append(o)
+        if outs:
+            n.set_editor_property("additional_outputs", outs)
         n.set_editor_property("code", code)
         for key, src in inputs.items():
             src, pin = src if isinstance(src, tuple) else (src, "")
-            MEL.connect_material_expressions(src, pin, n, key)
-        MEL.connect_material_property(n, "", prop)
+            if not MEL.connect_material_expressions(src, pin, n, key):
+                raise RuntimeError(f"cannot connect {key}")
+        if not MEL.connect_material_property(n, "return" if outs else "", prop):
+            raise RuntimeError(f"cannot connect {prop}")
+        for target, _, name in extra:
+            if not MEL.connect_material_property(n, name, target):
+                raise RuntimeError(f"cannot connect {name}")
         return n
 
     def done(self):
         MEL.recompile_material(self.mat)
+        EAL.set_metadata_tag(self.mat, TAG, VERSION)
         EAL.save_loaded_asset(self.mat)
 
 
-# Shared HLSL. Custom nodes cannot declare functions, so helpers live in a local struct.
+def f3(v):
+    return "float3(%.5f, %.5f, %.5f)" % tuple(v[:3])
+
+
+SURFACE_OUT = [(MP.MP_ROUGHNESS, F1, "OutRough"), (MP.MP_NORMAL, F3, "OutNormal"), (MP.MP_AMBIENT_OCCLUSION, F1, "OutAO")]
+
+# Custom nodes cannot declare functions, so helpers live in a local struct.
 LIB = """
 struct FAsh {
-  float H(int3 c) {
-    uint n = (uint)c.x * 73856093u ^ (uint)c.y * 19349663u ^ (uint)c.z * 83492791u;
-    n = (n ^ (n >> 13)) * 1274126177u; n ^= n >> 16;
-    return (n & 0xffff) / 65535.0;
+  float H(float2 p) { p = frac(p * float2(0.1031, 0.1137)); p += dot(p, p.yx + 33.33); return frac((p.x + p.y) * p.x * 7.77); }
+  float2 Bump(Texture2D T, SamplerState S, float2 uv, float2 gx, float2 gy) {
+    float3 n = UnpackNormalMap(T.SampleGrad(S, uv, gx, gy)).xyz;
+    return n.xy / max(n.z, 0.35);
   }
-  float N(float2 p) {
-    float2 i = floor(p), f = p - i; f = f * f * (3 - 2 * f); int2 c = (int2)i;
-    return lerp(lerp(H(int3(c, 7)), H(int3(c + int2(1, 0), 7)), f.x),
-                lerp(H(int3(c + int2(0, 1), 7)), H(int3(c + int2(1, 1), 7)), f.x), f.y);
-  }
-  float Fbm(float2 p) { return N(p) * .5 + N(p * 2.1 + 17) * .27 + N(p * 4.3 + 5) * .15 + N(p * 8.9) * .08; }
+  // Pixel art: every texel gets one colour, one normal and one gloss. Steps gives a small palette.
+  float3 Snap(float3 p, float t) { return (floor(p / t) + 0.5) * t; }
+  float3 Wide(float3 d, float t) { return d * max(1, 0.4 * t / max(length(d), 1e-5)); }
+  float3 Steps(float3 c, float n) { float l = max(dot(c, float3(0.3, 0.6, 0.1)), 1e-3); return c * (floor(l * n + 0.5) + 0.35) / (n * l + 0.35); }
 } A;
 """
 
-# Position in texels. The odd offset keeps flat faces from sitting exactly on a texel border.
-TEXEL = LIB + """
-float3 P = lerp(WP, LP * LocalScale, UseLocal);
-int3 C = (int3)floor(P / Texel + 0.37);
-float Fine = A.H(C), Coarse = A.H((int3)floor(P / (Texel * 5) + 0.37));
-// puddles: only on world-space ground that faces up
-float Up = saturate((WN.z - 0.9) * 14) * (1 - UseLocal);
-float2 Q = floor(P.xy / Texel) * Texel;
-float Puddle = Up * step(0.63 - 0.12 * Wet, A.Fbm(Q / 420)) * Puddles * step(0.05, Wet);
+# ------------------------------------------------------------------------------------------------ stone-like surfaces
+# Two-plane ("biplanar") projection: the two best-facing planes instead of three. The second one is only sampled
+# where it can be seen, so a wall or a floor costs 3 texture reads plus one of large-scale noise.
+SURFACE = LIB + """
+float3 X = float3(1, 0, 0), Y = float3(0, 1, 0), Z = float3(0, 0, 1);
+float3 P = WP, Dx = ddx(Parameters.WorldPosition_CamRelative), Dy = ddy(Parameters.WorldPosition_CamRelative);
+float3 L = LP * LocalScale, Lx = ddx(L), Ly = ddy(L);
+if (UseLocal > 0.5) {
+  P = L; Dx = Lx; Dy = Ly;
+  X = normalize(TransformLocalVectorToWorld(Parameters, X));
+  Y = normalize(TransformLocalVectorToWorld(Parameters, Y));
+  Z = normalize(TransformLocalVectorToWorld(Parameters, Z));
+}
+float Tx = Tile / Texels;
+P = A.Snap(P, Tx); Dx = A.Wide(Dx, Tx); Dy = A.Wide(Dy, Tx);
+float3 N = normalize(WN), F = abs(float3(dot(N, X), dot(N, Y), dot(N, Z)));
+int a = F.x > F.y ? (F.x > F.z ? 0 : 2) : (F.y > F.z ? 1 : 2);
+int c = F.x < F.y ? (F.x < F.z ? 0 : 2) : (F.y < F.z ? 1 : 2);
+int b = 3 - a - c;
+if (a == c) { c = (a + 1) % 3; b = (a + 2) % 3; }
+float2 W = saturate((float2(F[a], F[b]) - 0.5773) / 0.4227); W *= W; W.x += 1e-4; W /= W.x + W.y;
+
+float3 Alb = 0, Msk = 0, Off = 0;
+float2 Main = 0, MainX = 0, MainY = 0;
+float Joint = 0, BrickTone = 1;
+for (int i = 0; i < 2; ++i) {
+  float w = i == 0 ? W.x : W.y;
+  int k = i == 0 ? a : b;
+  // u runs sideways, v runs down on walls: streaks, bedding and bark follow gravity
+  float2 uv = k == 0 ? float2(P.y, -P.z) : k == 1 ? float2(P.x, -P.z) : P.xy;
+  float2 gx = k == 0 ? float2(Dx.y, -Dx.z) : k == 1 ? float2(Dx.x, -Dx.z) : Dx.xy;
+  float2 gy = k == 0 ? float2(Dy.y, -Dy.z) : k == 1 ? float2(Dy.x, -Dy.z) : Dy.xy;
+  float3 T = k == 0 ? Y : X, B = k == 2 ? Y : -Z;
+  if (i == 0) { Main = uv; MainX = gx; MainY = gy; }
+  [branch] if (w > 0.02) {
+    float2 Shift = k * float2(0.37, 0.61), Bev = 0;
+    float Tone = 1, J = 0;
+#if ASH_BRICK
+    [branch] if (Brick > 1) {
+      float Row = floor(uv.y / Brick), H1 = A.H(float2(Row, k + 3));
+      float Len = Brick * (1.7 + 0.6 * H1), Xb = uv.x / Len + frac(Row * 0.5) + H1 * 0.3;
+      float2 Id = float2(floor(Xb), Row), In = float2(frac(Xb) * Len, frac(uv.y / Brick) * Brick);
+      float2 Edge = min(In, float2(Len, Brick) - In);
+      float R1 = A.H(Id + 7), R2 = A.H(Id + 31);
+      Shift += float2(R1, R2) * 5;                                   // every block is cut from another piece
+      float Wob = (Noise.SampleGrad(NoiseSampler, uv / 260, gx / 260, gy / 260).b - 0.5) * Brick * 0.07;
+      float D = min(Edge.x, Edge.y) + Wob, Px = length(gx) + length(gy), Fade = saturate(Brick * 0.10 / Px);
+      J = (1 - smoothstep(Brick * 0.012, Brick * 0.035, D)) * Fade;
+      float Round = (1 - smoothstep(Brick * 0.02, Brick * 0.10, D)) * Fade;
+      float2 Dir = Edge.x < Edge.y ? float2(In.x < Len * 0.5 ? -1 : 1, 0) : float2(0, In.y < Brick * 0.5 ? -1 : 1);
+      Bev = Dir * Round * (1 - J) * 0.75 + (float2(R2, R1) - 0.5) * 0.07;
+      Tone = 0.78 + 0.44 * R1;
+    }
+#endif
+    float2 st = uv / Tile + Shift, sx = gx / Tile, sy = gy / Tile;
+    float3 M1 = TM.SampleGrad(TMSampler, st, sx, sy).rgb;
+    Alb += w * TA.SampleGrad(TASampler, st, sx, sy).rgb * Tone;
+    Msk += w * lerp(M1, float3(0.35, AVG_R, 0.15), J);
+    Joint += w * J;
+    float2 n = A.Bump(TN, TNSampler, st, sx, sy) * (1 - J * 0.7) + Bev;
+    Off += w * (T * n.x + B * n.y);
+  }
+}
+// Large soft variation, about 8 m across, hides the repeat and decides where water gathers
+float3 Big = Noise.SampleGrad(NoiseSampler, Main / BIG, MainX / BIG, MainY / BIG).rgb;
+Alb = A.Steps(pow(max(Alb / AVG_A, 0.01), 1.25), 5);
+float3 Col = Color.rgb * Alb * (0.78 + 0.44 * Big.r) * lerp(float3(0.96, 1, 1.05), float3(1.05, 1, 0.93), Big.g);
+Col *= lerp(1, 0.42, Joint);
+float Occ = Msk.r;
+#if ASH_BAKED
+Occ *= VC.r; Col *= lerp(0.7, 1, VC.g);
+#else
+Col *= VC.rgb;
+#endif
+Col *= lerp(0.65, 1, Occ);
+float Ro = saturate(Rough + (Msk.g - AVG_R) * 1.2 + Joint * 0.1);
+#if !ASH_METAL
+float Up = saturate((N.z - 0.93) * 16) * (1 - UseLocal);
+float Level = (Big.r - 0.5) * 1.5 + (Big.b - 0.5) * 0.25 + Wet * 0.6 - 0.52;
+float Depth = Level - (Msk.b - 0.5) * 0.3;
+float On = Up * Puddles * step(0.05, Wet);
+float Pud = smoothstep(0, 0.07, Depth) * On;
+// a film of water: thicker in hollows, on ledges and around puddles
+float Film = saturate(Wet * (0.55 + 0.35 * N.z + (0.5 - Msk.b) * 0.7 + (Big.b - 0.5) * 0.8) + smoothstep(-0.3, 0, Depth) * On * 0.6);
+Col *= lerp(1, 0.52, Film);
+Ro = lerp(Ro, 0.13 + 0.30 * Msk.g, Film * 0.9);
+Off *= 1 - 0.35 * Film;
+Col = lerp(Col, Col * 0.45 + float3(0.004, 0.0045, 0.004), Pud);
+Ro = lerp(Ro, 0.035, Pud);
+Off *= 1 - Pud;
+Occ = lerp(Occ, 1, Pud);
+#else
+Ro = lerp(Ro, Ro * 0.7, Wet);
+#endif
+OutRough = clamp(Ro, 0.03, 1);
+OutNormal = normalize(N + Off * BUMP);
+OutAO = Occ;
+return min(Col, 0.85);
 """
 
 
-def surface():
-    g = Graph("M_Pixel")
-    pins = dict(WP=g.world_pos(), LP=g.local_pos(), WN=g.node(unreal.MaterialExpressionVertexNormalWS),
-                LocalScale=g.vec("LocalScale", 1, 1, 1), UseLocal=g.num("UseLocal", 0), Texel=g.num("Texel", 7),
-                Wet=g.num("Wet", 0.4), Puddles=g.num("Puddles", 0))
-    g.hlsl(MP.MP_BASE_COLOR, F3, TEXEL + """
-float V = 0.62 + 0.4 * Fine + 0.35 * (Coarse - 0.5);
-if (Brick > 0) {
-  float Row = floor(P.z / Brick + 0.37);
-  float2 S = abs(frac(P.xy / (Brick * 2) + frac(Row * 0.5) + 0.37) - 0.5);
-  float Joint = (abs(WN.z) < 0.5 || UseLocal > 0.5) ? step(frac(P.z / Brick + 0.37), 0.11) : 0;
-  Joint = max(Joint, max(step(0.45, S.x) * step(abs(WN.x), 0.6), step(0.45, S.y) * step(abs(WN.y), 0.6)));
-  V *= lerp(1, 0.42, Joint) * (0.8 + 0.4 * A.H(int3((int2)floor(P.xy / (Brick * 2) + frac(Row * 0.5) + 0.37), (int)Row)));
+def surface(name, tex, color, rough, tile, texels=64, bump=1.0, big=2600, local=0, puddles=0, wet=0.4, brick=False, baked=True, metal=False):
+    avg = averages()[tex]
+    g = Graph(name, tangent_space_normal=False)
+    head = f"#define ASH_BRICK {int(brick)}\n#define ASH_BAKED {int(baked)}\n#define ASH_METAL {int(metal)}\n"
+    code = head + SURFACE.replace("AVG_A", f3(avg)).replace("AVG_R", "%.4f" % avg[3]).replace("BUMP", "%.2f" % bump) \
+        .replace("BIG", "%.1f" % big) + "\n#undef ASH_BRICK\n#undef ASH_BAKED\n#undef ASH_METAL\n"
+    pins = dict(g.set3(tex, "T"), Noise=g.tex("T_Noise"), WP=g.world_pos(), LP=g.local_pos(), WN=g.normal(), VC=g.vcol(),
+                Color=g.vec("Color", *color), LocalScale=g.vec("LocalScale", 1, 1, 1), UseLocal=g.num("UseLocal", local),
+                Rough=g.num("Rough", rough), Tile=g.num("Tile", tile), Texels=g.num("Texels", texels), Wet=g.num("Wet", wet))
+    if brick:
+        pins["Brick"] = g.num("Brick", 0)
+    if not metal:
+        pins["Puddles"] = g.num("Puddles", puddles)
+    g.hlsl(MP.MP_BASE_COLOR, F3, code, SURFACE_OUT, **pins)
+    if metal:
+        MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=1.0), "", MP.MP_METALLIC)
+    g.done()
+
+
+# ------------------------------------------------------------------------------------------------ terrain
+GROUND = LIB + """
+float3 Dx = ddx(Parameters.WorldPosition_CamRelative) * View.MaterialTextureDerivativeMultiply;
+float3 Dy = ddy(Parameters.WorldPosition_CamRelative) * View.MaterialTextureDerivativeMultiply;
+float Dist = length(Parameters.WorldPosition_CamRelative);
+float3 N = normalize(WN);
+float Tx = Tile / Texels;
+WP = A.Snap(WP, Tx); Dx = A.Wide(Dx, Tx); Dy = A.Wide(Dy, Tx);
+float3 Near = Noise.SampleGrad(NoiseSampler, WP.xy / 2700, Dx.xy / 2700, Dy.xy / 2700).rgb;
+float3 Wide = Noise.SampleGrad(NoiseSampler, WP.yx / 19000 + 0.3, Dx.yx / 19000, Dy.yx / 19000).rgb;
+
+// Who is where. Grassy vertex colours are yellow-green (little blue), bare soil and rock are greyer.
+float Green = saturate((0.62 - VC.b / max(VC.g, 0.01)) * 4.5);
+float MossW = saturate(Green * 1.45 - 0.2 + (Near.r - 0.5) * 1.1 + (Wide.r - 0.5) * 0.5);
+float RockW = saturate((0.80 - N.z) * 7 + (Near.b - 0.5) * 0.9 * step(N.z, 0.93));
+
+float3 GA = 1, MA = 1, GM = float3(1, 0.85, 0.5), MM = GM;
+float2 GN = 0, MN = 0;
+[branch] if (MossW < 0.99 && RockW < 0.99) {
+  float2 uv = WP.xy / Tile, gx = Dx.xy / Tile, gy = Dy.xy / Tile;
+  GA = TA.SampleGrad(TASampler, uv, gx, gy).rgb / AVG_GROUND;
+  GM = TM.SampleGrad(TMSampler, uv, gx, gy).rgb;
+  GN = A.Bump(TN, TNSampler, uv, gx, gy);
 }
-float3 Col = Color.rgb * VC.rgb * V;
-Col *= lerp(1, 0.62, Wet);
-return lerp(Col, float3(0.02, 0.022, 0.02), Puddle);
-""", Color=g.vec("Color", 0.3, 0.29, 0.26), VC=g.node(unreal.MaterialExpressionVertexColor), Brick=g.num("Brick", 0), **pins)
-    # Wet stone: every texel gets its own gloss, so highlights break up into pixels
-    g.hlsl(MP.MP_ROUGHNESS, F1, TEXEL + """
-return lerp(lerp(Rough, 0.12 + 0.45 * Fine, Wet), 0.03, Puddle);
-""", Rough=g.num("Rough", 0.85), **pins)
-    g.hlsl(MP.MP_NORMAL, F3, TEXEL + """
-float2 T = float2(Fine, A.H(C + 91)) - 0.5;
-return normalize(float3(T * 0.34 * (1 - Puddle), 1));
-""", **pins)
+[branch] if (MossW > 0.01 && RockW < 0.99) {
+  const float2 R = float2(0.7986, 0.6018) * 1.13;   // turned and rescaled, so the two layers never line up
+  float2 uv = float2(dot(WP.xy, R), dot(WP.xy, float2(-R.y, R.x))) / Tile;
+  float2 gx = float2(dot(Dx.xy, R), dot(Dx.xy, float2(-R.y, R.x))) / Tile, gy = float2(dot(Dy.xy, R), dot(Dy.xy, float2(-R.y, R.x))) / Tile;
+  MA = MTA.SampleGrad(MTASampler, uv, gx, gy).rgb;
+  MM = MTM.SampleGrad(MTMSampler, uv, gx, gy).rgb;
+  float2 n = A.Bump(MTN, MTNSampler, uv, gx, gy);
+  MN = float2(n.x * R.x - n.y * R.y, n.x * R.y + n.y * R.x) / 1.13;
+  float Far = smoothstep(700, 3800, Dist);          // second scale: from afar the tufts become tussocks
+  [branch] if (Far > 0) { MA = lerp(MA, MTA.SampleGrad(MTASampler, uv * 0.13, gx * 0.13, gy * 0.13).rgb, Far * 0.75); }
+  MA /= AVG_MOSS;
+}
+float T = saturate((MossW * 2 - 1 + (MM.b - GM.b) * 0.55) * 2.6 + 0.5);
+float3 Alb = lerp(GA, MA, T), Msk = lerp(GM, MM, T);
+float2 n2 = lerp(GN, MN, T);
+float Lum = dot(VC.rgb, float3(0.3, 0.6, 0.1));
+float3 Tint = lerp(VC.rgb, Lum * float3(1.1, 1, 0.76), (1 - T) * Green * 0.7);  // soil showing through grass is not green
+float3 Off = float3(n2, 0);
+
+[branch] if (RockW > 0.01) {
+  bool Side = abs(N.x) + (Near.b - 0.5) * 0.3 > abs(N.y);
+  const float S = Tile * 2.4;
+  float2 uv = (Side ? float2(WP.y, -WP.z) : float2(WP.x, -WP.z)) / S;
+  float2 gx = (Side ? float2(Dx.y, -Dx.z) : float2(Dx.x, -Dx.z)) / S, gy = (Side ? float2(Dy.y, -Dy.z) : float2(Dy.x, -Dy.z)) / S;
+  uv.y += uv.x * 0.21; gx.y += gx.x * 0.21; gy.y += gy.x * 0.21;   // tilted beds
+  float3 RM = RTM.SampleGrad(RTMSampler, uv, gx, gy).rgb;
+  float K = saturate((RockW * 2 - 1 + (RM.b - Msk.b) * 0.7) * 2.6 + 0.5);
+  float2 rn = A.Bump(RTN, RTNSampler, uv, gx, gy);
+  float3 RA = RTA.SampleGrad(RTASampler, uv, gx, gy).rgb;
+  float Far = smoothstep(2500, 12000, Dist);
+  [branch] if (Far > 0) { RA = lerp(RA, RTA.SampleGrad(RTASampler, uv * 0.12 + 0.3, gx * 0.12, gy * 0.12).rgb, Far * 0.75); }
+  Alb = lerp(Alb, RA / AVG_ROCK, K);
+  Msk = lerp(Msk, RM, K);
+  Tint = lerp(Tint, lerp(Lum * float3(1.04, 1, 0.9), VC.rgb, 0.35), K);
+  Off = lerp(Off, (Side ? float3(0, 1, 0) : float3(1, 0, 0)) * rn.x - float3(0, 0, 1) * rn.y, K);
+  T *= 1 - K;
+}
+float3 Col = Color.rgb * Tint * A.Steps(pow(max(Alb, 0.01), 1.2), 5) * (0.80 + 0.40 * Near.g) * (0.72 + 0.56 * Wide.r);
+Col *= lerp(float3(0.93, 1.02, 0.95), float3(1.08, 0.99, 0.9), Wide.g) * lerp(0.6, 1, Msk.r);
+float Ro = Msk.g;
+
+// Water: fills the low parts of the relief first; the edge follows every pebble and tuft
+float Up = saturate((N.z - 0.955) * 40) * Puddles * step(0.05, Wet);
+float Depth = (Near.r - 0.5) * 1.3 + (Near.b - 0.5) * 0.3 + (Wide.b - 0.5) * 0.6 + Wet * 0.6 - 0.50 - 0.16 * T - (Msk.b - 0.45) * 0.38;
+float Pud = smoothstep(0, 0.06, Depth) * Up;
+float Mud = smoothstep(-0.28, 0.0, Depth) * Up;
+float Film = saturate(Wet * (0.72 + (0.5 - Msk.b) * 0.8 + (Near.b - 0.5) * 0.7) * (1 - 0.35 * T) + Mud * 0.6);
+Col *= lerp(1, 0.48, Film);
+Ro = lerp(Ro, 0.17 + 0.32 * Msk.g, Film * 0.85);
+Off *= 1 - 0.3 * Film;
+Col = lerp(Col, Col * 0.35 + float3(0.006, 0.006, 0.0045), Pud);
+OutRough = clamp(lerp(Ro, 0.03, Pud), 0.03, 1);
+OutNormal = normalize(N + Off * (1 - Pud));
+OutAO = lerp(Msk.r, 1, Pud);
+return min(Col, 0.8);
+"""
+
+
+def ground():
+    avg = averages()
+    g = Graph("M_Ground", tangent_space_normal=False)
+    code = GROUND
+    for key in ("Ground", "Moss", "Rock"):
+        code = code.replace("AVG_" + key.upper(), f3(avg[key]))
+    g.hlsl(MP.MP_BASE_COLOR, F3, code, SURFACE_OUT, **g.set3("Ground", "T"), **g.set3("Moss", "MT"), **g.set3("Rock", "RT"),
+           Noise=g.tex("T_Noise"), WP=g.world_pos(), WN=g.normal(), VC=g.vcol(), Color=g.vec("Color", 1, 1, 1),
+           Tile=g.num("Tile", 240), Texels=g.num("Texels", 56), Wet=g.num("Wet", 0.4), Puddles=g.num("Puddles", 1))
+    g.done()
+
+
+# ------------------------------------------------------------------------------------------------ foliage
+def leaf():
+    avg = averages()["Needles"]
+    g = Graph("M_Leaf", two_sided=True, tangent_space_normal=False, blend_mode=unreal.BlendMode.BLEND_MASKED,
+              shading_model=unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE, opacity_mask_clip_value=0.4)
+    vc = g.vcol()  # R: occlusion, G: tone per branch, B: sway weight
+    # One texture read. The mesh has the branch root at V = 0, the image has it at the bottom.
+    g.hlsl(MP.MP_BASE_COLOR, F3, """
+float2 q = float2(UV.x, 1 - UV.y), gx = ddx(q), gy = ddy(q);
+gx *= max(1, 0.006 / max(length(gx), 1e-6)); gy *= max(1, 0.006 / max(length(gy), 1e-6));
+float4 S = TA.SampleGrad(TASampler, (floor(q * 44) + 0.5) / 44, gx, gy);
+float3 V = floor(S.rgb / %s * 4 + 0.5) / 4;
+float3 Col = Color.rgb * lerp(V, 1, 0.1) * lerp(0.62, 1.05, VC.g) * lerp(0.35, 1, VC.r);
+Col *= lerp(1, 0.68, Wet);
+OutMask = S.a;
+OutRough = lerp(Rough, 0.34 + 0.1 * saturate(V.g * 0.5), Wet * 0.8);
+OutSub = Col * float3(0.75, 0.85, 0.4);
+OutAO = VC.r;
+OutNormal = normalize(WN) * Parameters.TwoSidedSign;   // keep the soft crown normals on both sides of a card
+return min(Col, 0.7);
+""" % f3(avg), [(MP.MP_OPACITY_MASK, F1, "OutMask"), (MP.MP_ROUGHNESS, F1, "OutRough"), (MP.MP_SUBSURFACE_COLOR, F3, "OutSub"),
+                (MP.MP_AMBIENT_OCCLUSION, F1, "OutAO"), (MP.MP_NORMAL, F3, "OutNormal")],
+           TA=g.tex("T_Needles_A"), UV=g.node(unreal.MaterialExpressionTextureCoordinate), VC=vc, WN=g.normal(),
+           Color=g.vec("Color", 0.10, 0.125, 0.05), Wet=g.num("Wet", 0.4), Rough=g.num("Rough", 0.8))
+    g.hlsl(MP.MP_WORLD_POSITION_OFFSET, F3, """
+float Ph = dot(WP.xy, float2(0.0021, 0.0013));
+float Gust = 0.5 + 0.5 * sin(Ph - T * 1.3);
+float Sway = sin(T * 1.7 + WP.x * 0.006 + WP.z * 0.004) * 4 + sin(T * 4.3 + dot(WP, float3(0.03, 0.027, 0.02))) * 1.6;
+return float3(0.86 * (Gust * 7 + Sway), 0.5 * (Gust * 7 + Sway), -Gust * 2 + Sway * 0.5) * Wind * VC.b * VC.b;
+""", VC=vc, WP=g.world_pos(), T=g.time(), Wind=g.num("Wind", 1))
+    g.done()
+
+
+def grass():
+    g = Graph("M_PixelGrass", two_sided=True, tangent_space_normal=False, shading_model=unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
+    vc = g.vcol()  # R: 0 root .. 1 tip, G: random per blade
+    wp = g.world_pos()
+    # Solid blades, one noise read: dry and green patches across the field
+    g.hlsl(MP.MP_BASE_COLOR, F3, """
+float3 Big = Noise.Sample(NoiseSampler, WP.xy / 7800).rgb;
+float K = floor(VC.r * 6 + 0.5) / 6;
+float Dry = saturate(Big.r * 1.5 - 0.3 + (Big.b - 0.5) * 0.5 + (VC.g - 0.5) * 0.8);
+float3 Low = lerp(float3(0.018, 0.030, 0.026), float3(0.042, 0.044, 0.038), Dry);
+float3 Tip = lerp(float3(0.13, 0.19, 0.16), float3(0.33, 0.35, 0.30), Dry);
+float3 Col = lerp(Low, Tip, K * (0.45 + 0.55 * K)) * (0.72 + 0.36 * R + 0.2 * VC.g);
+Col = lerp(Col, float3(0.24, 0.10, 0.085), step(0.93, VC.g) * K * 0.6);      // a few rusty stalks
+Col *= lerp(1, 0.74, Wet);
+OutRough = lerp(0.8, 0.55 + 0.2 * VC.g, Wet * (0.4 + 0.6 * K));   // glossier blades would sparkle pixel by pixel
+OutSub = Col * float3(0.65, 0.8, 0.85) * (0.35 + 0.65 * K);
+OutAO = lerp(0.3, 1, saturate(K * 1.6));
+// Mostly the field's normal, a little of the blade's: soft, no sparkle, lit alike from both sides
+OutNormal = normalize(normalize(WN) + float3(0, 0, 0.9)) * Parameters.TwoSidedSign;
+return Col;
+""", [(MP.MP_ROUGHNESS, F1, "OutRough"), (MP.MP_SUBSURFACE_COLOR, F3, "OutSub"), (MP.MP_AMBIENT_OCCLUSION, F1, "OutAO"), (MP.MP_NORMAL, F3, "OutNormal")],
+           Noise=g.tex("T_Noise"), VC=vc, WP=wp, WN=g.normal(), R=g.node(unreal.MaterialExpressionPerInstanceRandom), Wet=g.num("Wet", 0.4))
+    g.hlsl(MP.MP_WORLD_POSITION_OFFSET, F3, """
+float W = VC.r * VC.r;
+float Ph = dot(WP.xy, float2(0.0021, 0.0013)), Cr = dot(WP.xy, float2(-0.0009, 0.0017));
+float Gust = (sin(Ph - T * 2.1 + sin(Cr + T * 0.4) * 1.3) * 0.5 + 0.5) * (0.7 + 0.3 * sin(Cr * 2.3 - T * 0.9));
+float2 Off = float2(0.86, 0.5) * (Gust * 34 + sin(T * 4.7 + VC.g * 40 + WP.x * 0.05) * 5) * Wind;
+float2 D = WP.xy - Player.xy;
+float Near = saturate(1 - length(D) / 130) * step(abs(WP.z - Player.z), 260);
+Off += normalize(D + 0.01) * Near * 70;
+return float3(Off, -Near * 45 - length(Off) * 0.25) * W;
+""", VC=vc, WP=wp, T=g.time(), Wind=g.num("Wind", 1), Player=g.vec("Player", 0, 0, -99999))
+    g.done()
+
+
+# ------------------------------------------------------------------------------------------------ water, light, sky, screen
+def water():
+    g = Graph("M_PixelWater", tangent_space_normal=False)
+    g.hlsl(MP.MP_BASE_COLOR, F3, LIB + """
+float2 P = (floor(WP.xy / 5) + 0.5) * 5, Gx = ddx(Parameters.WorldPosition_CamRelative.xy), Gy = ddy(Parameters.WorldPosition_CamRelative.xy);
+float2 Dir = float2(0.86, 0.5);
+float2 n = A.Bump(TN, TNSampler, P / 1500 - Dir * T * 0.022, Gx / 1500, Gy / 1500)
+         + A.Bump(TN, TNSampler, P.yx / 430 - Dir.yx * T * 0.055 + 0.4, Gx.yx / 430, Gy.yx / 430).yx * 0.7;
+// Calm lanes between ruffled patches: that is what makes a lake look like a lake
+float Patch = Noise.SampleGrad(NoiseSampler, P / 14000 - Dir * T * 0.0012, Gx / 14000, Gy / 14000).r;
+float Ruffle = lerp(0.05, 0.24, smoothstep(0.35, 0.7, Patch)) * (0.35 + 1.3 * Wind);
+float Px = max(length(Gx), length(Gy));
+OutNormal = normalize(lerp(normalize(WN), float3(n * Ruffle, 1), step(0.5, WN.z)));
+OutRough = clamp(Rough + Ruffle * 0.10 * saturate(Px / 14) + 0.05 * saturate(1 - Px / 6), 0.02, 1);   // waves too small to see turn into gloss
+return Color.rgb;
+""", [(MP.MP_NORMAL, F3, "OutNormal"), (MP.MP_ROUGHNESS, F1, "OutRough")],
+           TN=g.tex("T_Water_N"), Noise=g.tex("T_Noise"), WP=g.world_pos(), WN=g.normal(), T=g.time(),
+           Color=g.vec("Color", 0.012, 0.018, 0.016), Rough=g.num("Rough", 0.03), Wind=g.num("Wind", 0.4))
     g.done()
 
 
 def glow():
     g = Graph("M_PixelGlow", shading_model=unreal.MaterialShadingModel.MSM_UNLIT)
-    g.hlsl(MP.MP_EMISSIVE_COLOR, F3, LIB + """
-float V = A.H((int3)floor(WP / 9 + 0.37) + (int)floor(T * 12));
-return Color.rgb * Power * (0.65 + 0.7 * V);
-""", Color=g.vec("Color", 1, 0.5, 0.15), Power=g.num("Power", 8), WP=g.world_pos(), T=g.node(unreal.MaterialExpressionTime))
-    g.done()
-
-
-def grass():
-    g = Graph("M_PixelGrass", two_sided=True, shading_model=unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
-    vc = g.node(unreal.MaterialExpressionVertexColor)  # R: 0 root .. 1 tip, G: random per blade
-    rnd = g.node(unreal.MaterialExpressionPerInstanceRandom)
-    wp = g.world_pos()
-    colour = LIB + """
-float K = floor(VC.r * 7) / 7;
-float Field = A.Fbm(WP.xy / 2600);
-float3 Tip = lerp(float3(0.30, 0.31, 0.10), float3(0.62, 0.49, 0.18), saturate(Field * 1.7 - 0.35 + (VC.g - 0.5) * 0.7));
-float3 Col = lerp(float3(0.035, 0.045, 0.018), Tip, K) * (0.7 + 0.5 * R);
-"""
-    g.hlsl(MP.MP_BASE_COLOR, F3, colour + "return Col;", VC=vc, R=rnd, WP=wp)
-    g.hlsl(MP.MP_SUBSURFACE_COLOR, F3, colour + "return Col * 0.6;", VC=vc, R=rnd, WP=wp)
-    g.hlsl(MP.MP_ROUGHNESS, F1, "return lerp(0.75, 0.32 + 0.3 * VC.g, Wet);", VC=vc, Wet=g.num("Wet", 0.4))
-    g.hlsl(MP.MP_WORLD_POSITION_OFFSET, F3, """
-float W = VC.r * VC.r;
-float Gust = sin(dot(WP.xy, float2(0.0021, 0.0013)) - T * 2.1) * 0.5 + 0.5;
-float2 Off = float2(0.86, 0.5) * (Gust * 34 + sin(T * 6 + VC.g * 40 + WP.x * 0.05) * 6) * Wind;
-float2 D = WP.xy - Player.xy;
-float Near = saturate(1 - length(D) / 130) * step(abs(WP.z - Player.z), 260);
-Off += normalize(D + 0.01) * Near * 70;
-return float3(Off, -Near * 45 - length(Off) * 0.25) * W;
-""", VC=vc, WP=wp, T=g.node(unreal.MaterialExpressionTime), Wind=g.num("Wind", 1), Player=g.vec("Player", 0, 0, -99999))
-    g.done()
-
-
-def water():
-    g = Graph("M_PixelWater")
-    g.hlsl(MP.MP_BASE_COLOR, F3, "return Color.rgb;", Color=g.vec("Color", 0.012, 0.018, 0.016))
-    g.hlsl(MP.MP_ROUGHNESS, F1, "return R;", R=g.num("Rough", 0.03))
-    g.hlsl(MP.MP_NORMAL, F3, LIB + """
-float2 Q = floor(WP.xy / 14) * 14;
-float2 S = float2(A.Fbm(Q / 210 + T * 0.22), A.Fbm(Q / 190 - T * 0.17 + 40)) - 0.5;
-return normalize(float3(S * (0.1 + 0.25 * Wind), 1));
-""", WP=g.world_pos(), T=g.node(unreal.MaterialExpressionTime), Wind=g.num("Wind", 0.4))
+    g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
+float2 Q = float2(WP.x + WP.z * 0.7, WP.y - WP.z * 0.6) / 170;
+float F = floor(Noise.SampleLevel(NoiseSampler, Q + float2(0.05, -0.11) * T, 0).g * 5) / 4;
+float Core = saturate(dot(normalize(WN), V));
+float3 C = lerp(Color.rgb, dot(Color.rgb, 0.34) + Color.rgb * 0.5, Core * Core * 0.18);   // hotter towards the middle
+return C * Power * (0.5 + 0.65 * F) * (0.65 + 0.55 * Core);
+""", Noise=g.tex("T_Noise"), Color=g.vec("Color", 1, 0.5, 0.15), Power=g.num("Power", 8), WP=g.world_pos(), WN=g.normal(),
+           V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.time())
     g.done()
 
 
 def sky():
     g = Graph("M_PixelSky", usage=False, two_sided=True, shading_model=unreal.MaterialShadingModel.MSM_UNLIT, is_sky=True)
-    g.hlsl(MP.MP_EMISSIVE_COLOR, F3, LIB + """
+    # Five noise reads: a warped cloud layer, its detail, and one step towards the sun for light and shade
+    g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
 float3 D = -V;
-float2 P = D.xy / (max(D.z, 0) + 0.22);
-float C = A.Fbm(P * 2.2 + T * 0.006) * 0.7 + A.Fbm(P * 6.5 - T * 0.011) * 0.3;
-C = floor(saturate((C - 0.28) * 2.3) * 7) / 7;                       // hard-edged painted blotches
-float3 Calm = lerp(float3(0.36, 0.36, 0.25), float3(0.86, 0.72, 0.44), C);
-float3 Dark = lerp(float3(0.020, 0.024, 0.030), float3(0.13, 0.13, 0.12), C);
-float3 Horizon = lerp(float3(0.62, 0.55, 0.36), float3(0.09, 0.09, 0.08), Storm);
-float3 Col = lerp(lerp(Calm, Dark, Storm), Horizon, saturate(1 - D.z * 3.2) * 0.85);
-Col += Flash * float3(0.75, 0.85, 1.25) * (0.25 + C * C) * 3;       // clouds lit from inside
+float Z = max(D.z, 0);
+float2 P = floor(D.xy / (Z + 0.16) * 0.115 * 260) / 260, Dr = float2(0.86, 0.5) * T;
+float2 S = normalize(SunDir.xy) * 0.030;
+float3 W = Noise.Sample(NoiseSampler, P * 0.41 + Dr * 0.00035).rgb;
+float2 Q = P + (W.rg - 0.5) * 0.17 + Dr * 0.0009;
+float2 A0 = Noise.Sample(NoiseSampler, Q).rg, A1 = Noise.Sample(NoiseSampler, Q + S).rg;
+float3 Dt = Noise.Sample(NoiseSampler, Q * 3.7 - Dr * 0.0012).rgb;
+float3 Dt2 = Noise.Sample(NoiseSampler, Q * 11.0 + Dr * 0.002).rgb;
+float Fine = (Dt.g - 0.5) * 0.30 + (Dt2.r - 0.5) * 0.11;
+float C0 = A0.r * 0.55 + A0.g * 0.45 + (W.b - 0.5) * 0.2, C1 = A1.r * 0.55 + A1.g * 0.45 + (W.b - 0.5) * 0.2;
+float Thick = smoothstep(0.24, 0.64, C0 + Fine);
+Thick = floor(Thick * 6 + 0.5) / 6;
+float Lit = floor(saturate(0.52 + (C0 - C1) * 5.5 + Fine * 1.5 - (C0 - 0.5) * 0.7) * 6 + 0.5) / 6;               // thinner towards the sun = bright side
+// The moon: a huge pale disc in square texels, clouds drift across it
+float3 Mz = normalize(SunDir.xyz), Mx = normalize(cross(float3(0, 0, 1), Mz)), My = cross(Mz, Mx);
+float2 Mp = (floor(float2(dot(D, Mx), dot(D, My)) / 0.075 * 22) + 0.5) / 22;
+float Front = step(0, dot(D, Mz)), Mr = length(Mp);
+float Seas = Noise.SampleLevel(NoiseSampler, Mp * 0.16 + 0.31, 0).r;
+float Disc = Front * step(Mr, 1) * lerp(0.55, 1.0, floor(smoothstep(0.35, 0.62, Seas) * 4 + 0.5) / 4) * (1 - 0.3 * Mr * Mr);
+float Halo = pow(saturate(dot(D, Mz)), 90), Sun = pow(saturate(dot(D, Mz)), 7);
+float2 Sc = floor(D.xy / (Z + 0.35) * 170);
+float Hash = frac(sin(dot(Sc, float2(12.9898, 78.233))) * 43758.5453);
+float Star = step(0.9965, Hash) * (0.35 + 0.65 * frac(Hash * 7919)) * smoothstep(0.08, 0.3, Z) * (1 - Front * step(Mr, 1.05));
+float3 Veil = lerp(float3(0.050, 0.088, 0.175), float3(0.014, 0.026, 0.066), saturate(Z * 1.6)) * (0.86 + Fine * 1.6 + (C0 - 0.4) * 0.5);  // the thin haze between clouds
+float3 Calm = lerp(Veil, lerp(float3(0.012, 0.020, 0.046), float3(0.135, 0.205, 0.345), Lit), Thick * 0.9);
+Calm += Star * (1 - Thick) * float3(0.55, 0.68, 0.95);
+Calm += (Sun * float3(0.035, 0.060, 0.115) + Halo * float3(0.16, 0.23, 0.36)) * (1 - Thick * 0.4);
+Calm += Disc * float3(1.25, 1.38, 1.55) * (1 - Thick * 0.72);
+float3 Dark = lerp(float3(0.022, 0.034, 0.066), lerp(float3(0.004, 0.007, 0.015), float3(0.034, 0.050, 0.088), Lit), saturate(Thick * 0.95 + 0.1));
+float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.018, 0.028, 0.052), Storm);
+float3 Col = lerp(lerp(Calm, Dark, Storm), Horizon, exp(-Z * 7.5) * 0.92);
+Col += Flash * float3(0.75, 0.85, 1.25) * (0.10 + 1.1 * Lit * Thick) * 1.5;   // clouds lit from inside
 return Col * Bright;
-""", V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.node(unreal.MaterialExpressionTime),
+""", Noise=g.tex("T_Noise"), V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.time(), SunDir=g.vec("SunDir", 0.828, 0.386, 0.407),
            Storm=g.num("Storm", 0), Flash=g.num("Flash", 0), Bright=g.num("Bright", 1))
     g.done()
 
@@ -205,26 +575,49 @@ def post():
         or getattr(unreal.BlendableLocation, "BL_AFTER_TONEMAPPING")
     g = Graph("M_PixelPost", usage=False, material_domain=unreal.MaterialDomain.MD_POST_PROCESS, blendable_location=loc)
     scene = g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
-    # Limited palette with an ordered 4x4 dither, like an old 15-bit frame buffer
+    # Moonlit grade: blue shadows, pale silver light. Saturated warm light (fire, eyes) keeps its colour
     g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
+float3 C = saturate(Scene.rgb);
+float L = dot(C, float3(0.3, 0.59, 0.11));
+float Warm = saturate((C.r - C.b) * 4 - 0.35);
+float3 G = lerp(L, C, lerp(0.72, 1.1, Warm)) * lerp(lerp(float3(0.74, 0.94, 1.36), float3(0.95, 1.0, 1.08), smoothstep(0.02, 0.7, L)), 1, Warm);
+G = lerp(G, G * G * (3 - 2 * G), 0.4);      // deep shadows, bright light
+C = lerp(C, G, Grade);
+// A small palette with an ordered 4x4 dither, like an old 15-bit frame buffer
 const float B[16] = {0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5};
 uint2 Px = (uint2)Parameters.SvPosition.xy & 3;
-float Dither = (B[Px.y * 4 + Px.x] + 0.5) / 16 - 0.5;
-float3 C = saturate(Scene.rgb);
-return saturate(floor(C * Levels + 0.5 + Dither * Amount) / Levels);
-""", Scene=(scene, "Color"), Levels=g.num("Levels", 26), Amount=g.num("Dither", 0.9))
+float D = (B[Px.y * 4 + Px.x] + 0.5) / 16 - 0.5;
+return saturate(floor(C * Levels + 0.5 + D * Dither) / Levels);
+""", Scene=(scene, "Color"), Grade=g.num("Grade", 1), Levels=g.num("Levels", 28), Dither=g.num("Dither", 0.85))
     g.done()
 
 
-ALL = {"M_Pixel": surface, "M_PixelGlow": glow, "M_PixelGrass": grass, "M_PixelWater": water,
-       "M_PixelSky": sky, "M_PixelPost": post}
+ALL = {
+    "M_Pixel": lambda: surface("M_Pixel", "Stone", (0.3, 0.29, 0.26), 0.8, 220, bump=0.8, brick=True, baked=False),
+    "M_Stone": lambda: surface("M_Stone", "Stone", (0.31, 0.29, 0.24), 0.75, 220, bump=0.8),
+    "M_Rock": lambda: surface("M_Rock", "Rock", (0.23, 0.225, 0.2), 0.75, 300, texels=72, bump=1.2),
+    "M_Bark": lambda: surface("M_Bark", "Bark", (0.16, 0.125, 0.095), 0.88, 120, texels=32, bump=1.1),
+    "M_Metal": lambda: surface("M_Metal", "Metal", (0.33, 0.33, 0.335), 0.34, 60, texels=72, big=310, local=1, wet=0, metal=True),
+    "M_Leather": lambda: surface("M_Leather", "Leather", (0.085, 0.05, 0.03), 0.6, 30, texels=40, big=310, local=1, wet=0),
+    "M_Wood": lambda: surface("M_Wood", "Wood", (0.16, 0.11, 0.065), 0.7, 60, texels=72, big=310, local=1, wet=0),
+    "M_Ground": ground, "M_Leaf": leaf, "M_PixelGrass": grass, "M_PixelWater": water, "M_PixelGlow": glow, "M_PixelSky": sky,
+    "M_PixelPost": post}
+
+
+def _stale(name):
+    path = f"{ROOT}/{name}"
+    return not EAL.does_asset_exist(path) or EAL.get_metadata_tag(EAL.load_asset(path), TAG) != VERSION
 
 
 def build(force=False):
-    todo = [n for n in ALL if force or not EAL.does_asset_exist(f"{ROOT}/{n}")]
-    for name in todo:
+    """Creates what is missing or older than VERSION. force=True rebuilds all materials. Returns the names that failed."""
+    failed = []
+    import_textures()
+    for name in [n for n in ALL if force or _stale(n)]:
         try:
             ALL[name]()
             unreal.log(f"[Ash] material {name} built")
         except Exception as err:  # one broken material must not block the others
+            failed.append(name)
             unreal.log_error(f"[Ash] material {name} failed: {err}")
+    return failed
