@@ -3,6 +3,8 @@
 #include "AshCharacter.h"
 #include "AshCombat.h"
 #include "AshDead.h"
+#include "AshChurch.h"
+#include "AshBishop.h"
 #include "AshHell.h"
 #include "AshNoble.h"
 #include "AshNatureMeshes.h"
@@ -40,6 +42,7 @@ static const struct { int32 Lines; const TCHAR* Commands; } AshModes[] = {
 	{240, TEXT("sg.GlobalIlluminationQuality 1;sg.ReflectionQuality 2;sg.ShadowQuality 2")},
 	{240, TEXT("sg.GlobalIlluminationQuality 2;sg.ReflectionQuality 2;sg.ShadowQuality 2")},
 	{360, TEXT("sg.GlobalIlluminationQuality 3;sg.ReflectionQuality 3;sg.ShadowQuality 3")}};
+static TAutoConsoleVariable<float> CVarBlur(TEXT("ash.MotionBlur"), 0.35f, TEXT("Motion blur, 0 = none, 1 = a full frame"));
 static const TCHAR* const AshPixels = TEXT("r.AntiAliasingMethod 0;r.Upscale.Quality 0;");
 
 namespace
@@ -95,9 +98,9 @@ AAshWorld* AAshWorld::Get(const UWorld* InWorld)
 
 FTransform AAshWorld::GetSpawnTransform() const
 {
-	const ash::V2 P = ash::Sanctuary.P;
+	const ash::V2 P = ash::StartP;
 	const FVector At(P.X * M, P.Y * M, Core.Height(P.X, P.Y) * M + 150.f);
-	return FTransform(FRotator(0.f, 21.f, 0.f), At); // facing the twin peaks
+	return FTransform(FRotator(0.f, ash::StartYaw, 0.f), At); // facing the maw of hell and the twin peaks behind it
 }
 
 float AAshWorld::GroundZ(const FVector& At) const
@@ -141,8 +144,10 @@ void AAshWorld::Build()
 			GetWorld()->SpawnActor<AAshWraith>(At, FRotator::ZeroRotator);
 		}
 	}
-	const FVector Noble((ash::Sanctuary.P.X + 6.2f) * M, (ash::Sanctuary.P.Y + 7.2f) * M, 0.f); // near the start, right of the way ahead, facing it
-	GetWorld()->SpawnActor<AAshNoble>(Noble + FVector(0.0, 0.0, GroundZ(Noble)), FRotator(0.f, -130.7f, 0.f));
+	const FVector Noble(ash::NobleP.X * M, ash::NobleP.Y * M, 0.f);
+	GetWorld()->SpawnActor<AAshNoble>(Noble + FVector(0.0, 0.0, GroundZ(Noble)), FRotator(0.f, ash::NobleYaw, 0.f));
+	GetWorld()->SpawnActor<AAshChurch>()->Build(Core, Seed, Dead);
+	if (FParse::Param(FCommandLine::Get(), TEXT("AshBishop"))) { AAshBishop::Show(*this); } // only for their pictures
 	if (CVarSound.GetValueOnGameThread() != 0) { Synth->Start(); }
 	UE_LOG(LogTemp, Display, TEXT("[Ash] world built in %.1f s"), FPlatformTime::Seconds() - Start);
 }
@@ -190,7 +195,11 @@ void AAshWorld::BuildLook()
 	S.bOverride_VignetteIntensity = true;
 	S.VignetteIntensity = 0.55f;
 	S.bOverride_MotionBlurAmount = true;
-	S.MotionBlurAmount = 0.f;
+	S.MotionBlurAmount = CVarBlur.GetValueOnGameThread(); // drawn before the pixel screen, so the blur is made of pixels too
+	S.bOverride_MotionBlurMax = true;
+	S.MotionBlurMax = 3.f; // % of the screen: a dash streaks, the picture stays readable
+	S.bOverride_MotionBlurTargetFPS = true;
+	S.MotionBlurTargetFPS = 60;
 	if (UMaterialInterface* PixelPost = AshU::LoadAshMaterial(TEXT("M_PixelPost")))
 	{
 		PostMat = UMaterialInstanceDynamic::Create(PixelPost, this);
@@ -339,14 +348,24 @@ void AAshWorld::BuildBoxes()
 	UMaterialInterface* Bark = Paint(TEXT("M_Bark"), FLinearColor(0.16f, 0.125f, 0.095f), 0.9f, 120.f, 0.f);
 	UMaterialInterface* Leaf = Paint(TEXT("M_Leaf"), FLinearColor(0.10f, 0.125f, 0.05f), 0.85f, 100.f, 0.f);
 	UMaterialInterface* Boulder = Paint(TEXT("M_Rock"), FLinearColor(0.23f, 0.225f, 0.2f), 0.75f, 300.f, 0.f);
-	UStaticMesh *TreeNear[Kinds], *TreeFar[Kinds], *Rocks[Kinds];
+	// Every kind of tree has its own bark and leaves
+	constexpr int32 Woods = ash::NumWoods;
+	UMaterialInterface* Barks[Woods] = {Bark, Paint(TEXT("M_Bark"), FLinearColor(0.21f, 0.125f, 0.085f), 0.9f, 120.f, 0.f), Paint(TEXT("M_Bark"), FLinearColor(0.12f, 0.10f, 0.09f), 0.9f, 140.f, 0.f),
+		Paint(TEXT("M_Bark"), FLinearColor(0.23f, 0.21f, 0.20f), 0.85f, 120.f, 0.f), Paint(TEXT("M_Bark"), FLinearColor(0.15f, 0.14f, 0.11f), 0.9f, 120.f, 0.f)};
+	UMaterialInterface* Leaves[Woods] = {Leaf, Paint(TEXT("M_Leaf"), FLinearColor(0.075f, 0.115f, 0.075f), 0.85f, 100.f, 0.f), Paint(TEXT("M_Leaf"), FLinearColor(0.20f, 0.075f, 0.040f), 0.85f, 100.f, 0.f),
+		Leaf, Paint(TEXT("M_Leaf"), FLinearColor(0.135f, 0.15f, 0.085f), 0.85f, 100.f, 0.f)};
+	const float TrunkWide[Woods] = {0.035f, 0.033f, 0.075f, 0.055f, 0.075f}; // of the height
+	UStaticMesh *TreeNear[Woods][Kinds], *TreeFar[Woods][Kinds], *Rocks[Kinds];
 	for (int32 V = 0; V < Kinds; ++V)
 	{
-		TreeNear[V] = AshMesh::Conifer(this, Bark, Leaf, V);
-		TreeFar[V] = AshMesh::ConiferFar(this, Bark, Leaf, V);
+		for (int32 W = 0; W < Woods; ++W)
+		{
+			TreeNear[W][V] = W == ash::Fir ? AshMesh::Conifer(this, Bark, Leaf, V) : AshMesh::Tree(this, Barks[W], Leaves[W], W, V, false);
+			TreeFar[W][V] = W == ash::Fir ? AshMesh::ConiferFar(this, Bark, Leaf, V) : AshMesh::Tree(this, Barks[W], Leaves[W], W, V, true);
+		}
 		Rocks[V] = AshMesh::Rock(this, Boulder, V);
 	}
-	struct FCell { TArray<FTransform> Trees, Stones, Trunks; };
+	struct FCell { TArray<FTransform> Trees[ash::NumWoods][Kinds], Stones, Trunks; };
 	TMap<FIntPoint, FCell> Cells;
 	for (const ash::FProp& P : Core.Nature())
 	{
@@ -355,8 +374,8 @@ void AAshWorld::BuildBoxes()
 		const FRotator Turn(0.f, P.Yaw, 0.f);
 		if (P.bTree)
 		{
-			Cell.Trees.Emplace(Turn, At - FVector(0.f, 0.f, 15.f), FVector(P.Size)); // the model is 100 units tall
-			Cell.Trunks.Emplace(Turn, At + FVector(0.f, 0.f, P.Size * 35.f), FVector(0.6f, 0.6f, P.Size * 0.7f));
+			Cell.Trees[P.Wood][static_cast<int32>(P.Yaw * 7.f) % Kinds].Emplace(Turn, At - FVector(0.f, 0.f, 15.f), FVector(P.Size)); // the model is 100 units tall
+			Cell.Trunks.Emplace(Turn, At + FVector(0.f, 0.f, P.Size * 35.f), FVector(FMath::Max(0.3f, TrunkWide[P.Wood] * P.Size), FMath::Max(0.3f, TrunkWide[P.Wood] * P.Size), P.Size * 0.7f));
 		}
 		else { Cell.Stones.Emplace(Turn, At + FVector(0.f, 0.f, P.Size * 20.f), FVector(1.3f, 1.f, 0.9f) * P.Size); }
 	}
@@ -375,8 +394,14 @@ void AAshWorld::BuildBoxes()
 			Ism->RegisterComponent();
 			Ism->AddInstances(At, false);
 		};
-		Scatter(TreeNear[V], Pair.Value.Trees, 0.f, NearTrees, false, true);
-		Scatter(TreeFar[V], Pair.Value.Trees, NearTrees, FarTrees, false, false);
+		for (int32 W = 0; W < Woods; ++W)
+		{
+			for (int32 T = 0; T < Kinds; ++T)
+			{
+				Scatter(TreeNear[W][T], Pair.Value.Trees[W][T], 0.f, NearTrees, false, true);
+				Scatter(TreeFar[W][T], Pair.Value.Trees[W][T], NearTrees, FarTrees, false, false);
+			}
+		}
 		Scatter(Rocks[V], Pair.Value.Stones, 0.f, 900.f, true, true);
 		// Trunks collide through plain hidden boxes, the crown lets the player through
 		if (UInstancedStaticMeshComponent* Trunk = Place(AshU::CubeMesh(), Pair.Value.Trunks, true))
@@ -520,6 +545,7 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	Sun->SetIntensity(FMath::Lerp(SunLux, StormSunLux, Storm) * Open);
 	Sky->SetIntensity(FMath::Lerp(1.9f, 0.12f, Below));
 	Sky->SetLightColor(FMath::Lerp(FLinearColor::White, FLinearColor(1.f, 0.25f, 0.18f), Below));
+	Post->Settings.MotionBlurAmount = CVarBlur.GetValueOnGameThread();
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
 	const FVector HellEye = Hero ? Hero->GetActorLocation() : FVector::ZeroVector;
@@ -739,6 +765,15 @@ void AAshWorld::TickBench(float Dt)
 		{
 			Hero->SetActorLocation(FVector(-60.0 * M, -200.0 * M, Core.Height(-60.f, -200.f) * M + 130.0), false, nullptr, ETeleportType::TeleportPhysics);
 			if (Hero->GetController()) { Hero->GetController()->SetControlRotation(FRotator(-3.0, 23.5, 0.0)); }
+		}
+		// -AshBenchAt=x,y,yaw,pitch measures any place, metres
+		FString Spot;
+		TArray<FString> At;
+		if (Hero && FParse::Value(FCommandLine::Get(), TEXT("AshBenchAt="), Spot, false) && Spot.ParseIntoArray(At, TEXT(",")) == 4)
+		{
+			const float X = FCString::Atof(*At[0]), Y = FCString::Atof(*At[1]);
+			Hero->SetActorLocation(FVector(X * M, Y * M, Core.Height(X, Y) * M + 170.0), false, nullptr, ETeleportType::TeleportPhysics);
+			if (Hero->GetController()) { Hero->GetController()->SetControlRotation(FRotator(FCString::Atof(*At[3]), FCString::Atof(*At[2]), 0.0)); }
 		}
 		Begin(0);
 		return;

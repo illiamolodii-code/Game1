@@ -33,7 +33,9 @@ struct FProp // a tree or a boulder standing on the ground
 	float Size = 1;  // tree height or boulder width
 	float Yaw = 0;   // degrees
 	bool bTree = true;
+	int Wood = 0;    // EWood
 };
+enum EWood { Fir, Pine, Oak, Dead, Willow, NumWoods };
 
 // ---------------------------------------------------------------- movement budget
 // Shared by the character and by the generator: ruins are only built from jumps the player can make.
@@ -128,6 +130,13 @@ inline constexpr FLandmark Ruins[3] = {{{-400, 20}, 42, 20}, {{230, 330}, 42, 26
 inline constexpr FLandmark Maw{{-555, -495}, 18, 25};           // the way down to hell, straight ahead of the start. See AshHellCore.h
 // The largest heaps of the dead, vultures circle above them
 inline constexpr V2 HeapsAt[] = {{-556, -556}, {-408, -262}, {-45, -470}, {62, -205}, {92, 62}, {-172, 392}, {-260, 600}, {500, -120}, {452, -330}, {262, 300}, {610, 580}, {-330, 60}};
+// Ruined gothic churches: middle of the building, direction from the door to the altar (degrees). Shape: AshChurchCore.h
+struct FChurchSite { V2 P; float Yaw; };
+inline constexpr FChurchSite Churches[] = {{{-528, -598}, -28}, {{98, -42}, 12}, {{-290, -590}, 75}, {{-330, 190}, 140}, {{330, 130}, 60}};
+inline constexpr float ChurchR = 25.f;
+// Where the game starts and where R leads: before the maw of hell, the old nobleman waits beside it
+inline constexpr V2 StartP{-573.7f, -502.2f}, NobleP{-568.8f, -496.8f};
+inline constexpr float StartYaw = 21.f, NobleYaw = -132.f;
 inline constexpr FPeak Peaks[2] = {{{1330, 330}, 560, 620}, {{1210, 860}, 430, 450}};
 
 inline constexpr V2 LakeP{230, -640};
@@ -196,6 +205,11 @@ struct FWorld
 			const float D = Dist(P, L.P);
 			if (D < L.R * 2.4f) { H = Mix(L.H + 0.35f * Fbm(X / 9.f, Y / 9.f, Seed + 5, 2), H, Smooth((D - L.R) / (L.R * 1.4f))); }
 		});
+		for (const FChurchSite& C : Churches) // level ground under a church
+		{
+			const float D = Dist(P, C.P);
+			if (D < ChurchR * 2.4f) { H = Mix(Rolling(C.P.X, C.P.Y), H, Smooth((D - ChurchR) / (ChurchR * 1.4f))); }
+		}
 		{
 			const float D = Dist(P, LakeP);
 			if (D < LakeR + 120.f)
@@ -243,7 +257,21 @@ struct FWorld
 	{
 		bool bOk = RoadDist(P) > 3.f + Margin && Dist(P, LakeP) > LakeR + 6.f + Margin && Canyon(P) < 0.02f;
 		ForLandmarks([&](const FLandmark& L) { bOk = bOk && Dist(P, L.P) > L.R + Margin; });
+		for (const FChurchSite& C : Churches) { bOk = bOk && Dist(P, C.P) > ChurchR + Margin * 0.5f; }
 		return bOk;
+	}
+
+	/** 0 inside the walls of a church, 1 well outside. */
+	static float OutOfChurch(V2 P)
+	{
+		float K = 1.f;
+		for (const FChurchSite& C : Churches)
+		{
+			if (Dist(P, C.P) > 40.f) { continue; }
+			const float A = C.Yaw / 57.29578f, DX = P.X - C.P.X, DY = P.Y - C.P.Y, X = DX * std::cos(A) + DY * std::sin(A), Y = -DX * std::sin(A) + DY * std::cos(A);
+			K = std::min(K, Smooth((std::max(std::fabs(X - 1.f) - 20.f, std::fabs(Y) - 11.2f) + 1.f) / 2.5f));
+		}
+		return K;
 	}
 
 	// ---- the dead: at most one body per cell, the grass is trampled around it
@@ -257,7 +285,7 @@ struct FWorld
 	}
 	bool DeadFits(V2 P) const // not in the lake, on cliffs, at the start or in the maw
 	{
-		return Dist(P, LakeP) > LakeR + 4.f && Dist(P, Maw.P) > 17.f && Dist(P, Sanctuary.P) > 13.f && Dist(P, Citadel.P) > 11.f && std::hypot(P.X, P.Y) < 1250.f && Normal(P.X, P.Y).Z > 0.8f;
+		return Dist(P, LakeP) > LakeR + 4.f && Dist(P, Maw.P) > 17.f && Dist(P, Sanctuary.P) > 13.f && Dist(P, StartP) > 9.f && Dist(P, Citadel.P) > 11.f && OutOfChurch(P) > 0.9f && std::hypot(P.X, P.Y) < 1250.f && Normal(P.X, P.Y).Z > 0.8f;
 	}
 	float Trampled(V2 P) const // 1 = nobody lies here
 	{
@@ -275,7 +303,7 @@ struct FWorld
 		const V2 P{X, Y};
 		float G = Smooth((RoadDist(P) - 1.6f) / 3.f);
 		ForLandmarks([&](const FLandmark& L) { G *= 0.4f + 0.6f * Smooth((Dist(P, L.P) - L.R * 0.75f) / (L.R * 0.5f)); });
-		G *= Smooth((Dist(P, Maw.P) - 14.5f) / 3.f) * Trampled(P);
+		G *= Smooth((Dist(P, Maw.P) - 14.5f) / 3.f) * Trampled(P) * OutOfChurch(P) * Smooth((Dist(P, NobleP) - 1.f) / 1.6f) * (0.25f + 0.75f * Smooth((Dist(P, StartP) - 3.f) / 5.f));
 		G *= Smooth((Dist(P, LakeP) - LakeR + 2.f) / 8.f) * (1.f - Clamp01(Canyon(P) * 4.f));
 		G *= Smooth((Normal(X, Y).Z - 0.74f) / 0.14f);
 		return G * Smooth((Fbm(X / 55.f, Y / 55.f, Seed + 9, 2) + 0.75f) / 0.5f);
@@ -417,24 +445,88 @@ struct FWorld
 	}
 
 	// ---- procedural scatter
+	/** The land is divided into squares of 140 m, each has its own idea: a grove of one kind of tree, a lone giant, or open meadow. */
+	struct FGrove { V2 P; float R = 0, Tall = 0; int Wood = Fir; }; // R = 0: a single giant
+	static constexpr float GroveCell = 140.f;
+	bool GroveIn(int IX, int IY, FGrove& G) const
+	{
+		const float Roll = Hash01(IX, IY, Seed + 70u), Kind = Hash01(IX, IY, Seed + 71u);
+		G.P = {(IX + 0.25f + 0.5f * Hash01(IX, IY, Seed + 72u)) * GroveCell, (IY + 0.25f + 0.5f * Hash01(IX, IY, Seed + 73u)) * GroveCell};
+		if (Roll < 0.42f) // a small wood
+		{
+			G.R = Mix(17.f, 52.f, std::pow(Hash01(IX, IY, Seed + 74u), 1.4f));
+			G.Wood = Kind < 0.38f ? Fir : Kind < 0.62f ? Pine : Kind < 0.82f ? Oak : Dead;
+			G.Tall = (G.Wood == Fir ? 15.f : G.Wood == Pine ? 19.f : G.Wood == Oak ? 12.f : 9.f) * Mix(0.8f, 1.25f, Hash01(IX, IY, Seed + 75u));
+			return true;
+		}
+		if (Roll < 0.60f) // one very high old tree, alone
+		{
+			G.R = 0;
+			G.Wood = Kind < 0.4f ? Oak : Kind < 0.75f ? Pine : Kind < 0.9f ? Dead : Fir;
+			G.Tall = (G.Wood == Oak || G.Wood == Dead ? 23.f : 34.f) * Mix(0.85f, 1.25f, Hash01(IX, IY, Seed + 75u));
+			return true;
+		}
+		return false; // nothing but grass
+	}
+
 	std::vector<FProp> Nature() const
 	{
 		std::vector<FProp> Out;
-		const float Cell = 13.f;
+		const auto Plant = [&](V2 P, float Size, int Wood, float Turn) { Out.push_back({{P.X, P.Y, Height(P.X, P.Y)}, Size, 360.f * Turn, true, Wood}); };
+		const auto Free = [&](V2 P, float Margin)
+		{
+			if (!IsClear(P, Margin) || Dist(P, StartP) < 14.f || Normal(P.X, P.Y).Z < 0.8f) { return false; }
+			for (const V2& H : HeapsAt) { if (Dist(P, H) < 11.f) { return false; } }
+			return true;
+		};
+		const int NG = static_cast<int>(1350.f / GroveCell) + 1;
+		std::vector<FGrove> Woods;
+		for (int IY = -NG; IY <= NG; ++IY)
+		{
+			for (int IX = -NG; IX <= NG; ++IX)
+			{
+				FGrove G;
+				if (!GroveIn(IX, IY, G)) { continue; }
+				if (G.R > 0) { Woods.push_back(G); }
+				else if (Free(G.P, 9.f)) { Plant(G.P, G.Tall, G.Wood, Hash01(IX, IY, Seed + 76u)); }
+			}
+		}
+		const float Cell = 6.5f;
 		const int N = static_cast<int>(1350.f / Cell);
 		for (int IY = -N; IY <= N; ++IY)
 		{
 			for (int IX = -N; IX <= N; ++IX)
 			{
 				const V2 P{(IX + Hash01(IX, IY, Seed + 1)) * Cell, (IY + Hash01(IX, IY, Seed + 2)) * Cell};
-				const float Roll = Hash01(IX, IY, Seed + 3);
-				const float Wood = Fbm(P.X / 170.f, P.Y / 170.f, Seed + 4, 3);
-				const bool bTree = Roll < (Wood > 0.12f ? 0.62f : 0.022f);
-				const bool bRock = !bTree && Roll > 0.975f;
-				if ((!bTree && !bRock) || !IsClear(P, 7.f)) { continue; }
-				if (Normal(P.X, P.Y).Z < 0.8f) { continue; }
-				const float K = Hash01(IX, IY, Seed + 6);
-				Out.push_back({{P.X, P.Y, Height(P.X, P.Y)}, bTree ? 6.f + 9.f * K : 1.2f + 4.f * K * K, 360.f * Hash01(IX, IY, Seed + 7), bTree});
+				const float Roll = Hash01(IX, IY, Seed + 3), K = Hash01(IX, IY, Seed + 6), Turn = Hash01(IX, IY, Seed + 7), Odd = Hash01(IX, IY, Seed + 8);
+				if (Roll > 0.9935f) { if (Free(P, 7.f)) { Out.push_back({{P.X, P.Y, Height(P.X, P.Y)}, 1.2f + 4.f * K * K, 360.f * Turn, false}); } continue; }
+
+				float Deep = -1.f; // how far inside a wood, 0 at its edge
+				const FGrove* In = nullptr;
+				for (const FGrove& G : Woods)
+				{
+					const float D = Dist(P, G.P);
+					if (D > G.R * 1.5f) { continue; }
+					const float E = 1.f - D / (G.R * (1.f + 0.38f * Noise(P.X / 21.f, P.Y / 21.f, Seed + 77u)));
+					if (E > Deep) { Deep = E; In = &G; }
+				}
+				float Chance = 0.0022f, Size = 5.f + 8.f * K; // now and then a tree on its own
+				int Wood = Odd < 0.4f ? Dead : Odd < 0.7f ? Oak : Fir;
+				if (In && Deep > 0.f) // old trees in the middle, young ones at the edge
+				{
+					Chance = In->Wood == Oak ? 0.34f : In->Wood == Dead ? 0.30f : 0.52f;
+					Size = In->Tall * Mix(0.38f, 1.f, Smooth(Deep * 2.6f)) * Mix(0.78f, 1.2f, K);
+					Wood = Odd < 0.88f ? In->Wood : Odd < 0.95f ? Dead : Fir;
+				}
+				else if (In && Deep > -0.35f) { Chance = 0.05f; Size = In->Tall * Mix(0.15f, 0.4f, K); Wood = In->Wood; } // seedlings around it
+				const float Shore = Dist(P, LakeP) - LakeR, Rad = std::hypot(P.X, P.Y);
+				if (Shore > 10.f && Shore < 26.f) { Chance = Noise(P.X / 38.f, P.Y / 38.f, Seed + 78u) > 0.05f ? 0.22f : 0.f; Wood = Willow; Size = 7.f + 5.f * K; }
+				if (Rad > 930.f && Fbm(P.X / 170.f, P.Y / 170.f, Seed + 4, 3) > -0.02f) { Chance = 0.17f; Wood = Odd < 0.7f ? Fir : Pine; Size = 11.f + 9.f * K; } // the great forest at the foot of the mountains
+				float Doom = Dist(P, Maw.P) - 6.f; // nothing green grows near hell, churches and heaps
+				for (const FChurchSite& C : Churches) { Doom = std::min(Doom, Dist(P, C.P) - 14.f); }
+				for (const V2& H : HeapsAt) { Doom = std::min(Doom, Dist(P, H)); }
+				if (Doom < 32.f) { Chance = 0.035f; Wood = Dead; Size = 5.f + 8.f * K; }
+				if (Roll < Chance && Free(P, 5.f)) { Plant(P, Size, Wood, Turn); }
 			}
 		}
 		return Out;

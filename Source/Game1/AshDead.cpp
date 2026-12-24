@@ -104,12 +104,15 @@ void AAshDead::Build(const ash::FWorld& World, int32 InSeed)
 	UMaterialInstanceDynamic* Feather = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(1.f, 1.f, 1.f));
 	Feather->SetScalarParameterValue(TEXT("UseLocal"), 1.f);
 	Feather->SetScalarParameterValue(TEXT("Rough"), 0.6f);
-	Crowd(Painted(this, dead::Vulture(true), Feather), true)->AddInstances(Perch, false);
+	Sitting = Crowd(Painted(this, dead::Vulture(true), Feather), true);
+	Sitting->AddInstances(Perch, false);
 	Birds = Crowd(Painted(this, dead::Vulture(false), Feather), false);
 	TArray<FTransform> Sky;
 	Sky.Init(FTransform::Identity, Flock.Num());
 	Birds->AddInstances(Sky, false);
 }
+
+void AAshDead::AddPerch(const FVector& At, float Yaw) { Sitting->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), At, FVector(1.5f)), true); }
 
 void AAshDead::Gather(const FVector& Eye)
 {
@@ -131,7 +134,7 @@ void AAshDead::Gather(const FVector& Eye)
 			if (!Core->DeadIn(X, Y, P, Roll) || !Core->DeadFits(P)) { continue; }
 			const V3 Slope = Core->Normal(P.X, P.Y);
 			const bool bStake = Roll > 0.84f;
-			const int32 Kind = bStake ? dead::NumPoses - 1 : FMath::Min(static_cast<int32>(Roll / 0.84f * (dead::NumPoses - 1)), dead::NumPoses - 2);
+			const int32 Kind = bStake ? dead::Stake : FMath::Min(static_cast<int32>(Roll / 0.84f * dead::Lying), dead::Lying - 1);
 			const float Yaw = 360.f * Hash01(X, Y, Core->Seed + 64u), Size = bStake ? 1.f + 0.3f * Hash01(X, Y, Core->Seed + 65u) : 0.95f + 0.13f * Hash01(X, Y, Core->Seed + 65u);
 			Sort(Kind, Place(FVector(P.X, P.Y, Core->Height(P.X, P.Y)) * M, bStake ? Unit(Slope * 0.15f + V3{0, 0, 1}) : Slope, Yaw, Size));
 		}

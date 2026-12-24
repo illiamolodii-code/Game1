@@ -770,6 +770,140 @@ UStaticMesh* AshMesh::ConiferFar(UObject* Outer, UMaterialInterface* BarkMat, UM
 	return B.Finish(Outer, {BarkMat, LeafMat}, false);
 }
 
+namespace
+{
+/** Trunk, limbs and twigs of one tree. Made once from the seed; near and far models draw more or less of it. */
+struct FLimbs
+{
+	struct FStick { std::vector<FVector> P; std::vector<double> R; int32 Depth; };
+	struct FTip { FVector P, Dir; double Size; };
+	std::vector<FStick> Sticks;
+	std::vector<FTip> Tips;
+	FRand Rng;
+	int32 Wood, Most;
+	float Crook, Spread, Lift, Shorter;
+
+	FLimbs(int32 InWood, int32 Variant) : Rng(Variant * 4177u + InWood * 911u + 31u), Wood(InWood)
+	{
+		Most = Wood == ash::Willow ? 3 : 4;
+		Crook = Wood == ash::Dead ? 0.36f : Wood == ash::Oak ? 0.24f : 0.16f;
+		Spread = Wood == ash::Dead ? 0.95f : Wood == ash::Oak ? 0.88f : 0.8f;
+		Lift = Wood == ash::Dead ? 0.05f : Wood == ash::Oak ? 0.10f : 0.22f;
+		Shorter = Wood == ash::Dead ? 0.78f : 0.76f;
+		if (Wood == ash::Pine) { GrowPine(); }
+		else { Grow(FVector(0, 0, -2), (FVector(0, 0, 1) + RandomDir(Rng) * 0.12).GetSafeNormal(), Wood == ash::Dead ? 27.0 : 22.0, Wood == ash::Dead ? 2.7 : 3.4, 0); }
+		double Top = 1.0;
+		for (const FStick& S : Sticks) { for (const FVector& Q : S.P) { Top = FMath::Max(Top, Q.Z); } }
+		const double K = 100.0 / Top;
+		for (FStick& S : Sticks) { for (FVector& Q : S.P) { Q = Q * K; } for (double& R : S.R) { R *= K; } }
+		for (FTip& T : Tips) { T.P = T.P * K; T.Size *= K; }
+	}
+	void Grow(FVector P, FVector Dir, double Len, double R, int32 Depth)
+	{
+		const int32 Segs = Depth == 0 ? 4 : Depth < 3 ? 3 : 2;
+		const bool bSnapped = Wood == ash::Dead && Depth > 0 && Rng.Next() < 0.16f, bLast = Depth == Most;
+		FStick S;
+		S.Depth = Depth;
+		S.P.push_back(P); S.R.push_back(R);
+		for (int32 K = 1; K <= Segs; ++K)
+		{
+			Dir = (Dir + RandomDir(Rng) * Crook + FVector(0, 0, Lift)).GetSafeNormal();
+			P = P + Dir * (Len / Segs);
+			S.P.push_back(P);
+			S.R.push_back(bLast && K == Segs ? 0.0 : R * (1.0 - 0.38 * K / Segs));
+			if (!bLast && Depth > 0 && K < Segs && Rng.Next() < 0.35f) { Branch(P, Dir, Len * 0.6, R * 0.42, FMath::Max(Depth + 1, Most - 1)); }
+		}
+		Sticks.push_back(S);
+		if (bLast) { Tips.push_back({P, Dir, Len}); return; }
+		if (bSnapped) { return; }
+		const int32 Kids = Depth == 0 ? 3 : Rng.Next() < 0.4f ? 3 : 2;
+		const float Turn = Rng.In(0.f, Tau);
+		const FVector X = FVector::CrossProduct(Dir, std::fabs(Dir.Z) > 0.8 ? FVector(1, 0, 0) : FVector(0, 0, 1)).GetSafeNormal(), Y = FVector::CrossProduct(Dir, X);
+		for (int32 K = 0; K < Kids; ++K)
+		{
+			const float A = Turn + K * Tau / Kids + Rng.In(-0.4f, 0.4f), Open = Spread * Rng.In(0.55f, 1.15f);
+			Grow(P, (Dir + (X * std::cos(A) + Y * std::sin(A)) * Open).GetSafeNormal(), Len * Shorter * Rng.In(0.8f, 1.15f), R * 0.60, Depth + 1);
+		}
+	}
+	void Branch(const FVector& P, const FVector& Dir, double Len, double R, int32 Depth) { Grow(P, (Dir * 0.4 + RandomDir(Rng)).GetSafeNormal(), Len, R, Depth); }
+	void GrowPine() // a bare mast, limbs only near the top, flat clouds of needles
+	{
+		FStick Mast;
+		Mast.Depth = 0;
+		const float Lean = Rng.In(0.f, Tau), Bow = Rng.In(2.f, 7.f);
+		const auto At = [&](float Z) { return Around(Lean, Bow * std::sin(Z * 0.02f) + 1.2 * std::sin(Z * 0.09f), Z); };
+		for (const float Z : {-2.f, 14.f, 32.f, 50.f, 68.f, 84.f, 96.f}) { Mast.P.push_back(At(Z)); Mast.R.push_back(Z > 95.f ? 0.3 : 1.65 * (1.0 - Z * 0.0072)); }
+		Sticks.push_back(Mast);
+		constexpr int32 Num = 17;
+		for (int32 K = 0; K < Num; ++K)
+		{
+			const float T = (K + Rng.Next()) / Num, Z = ash::Mix(56.f, 96.f, T), A = K * 2.39996f;
+			const bool bBare = K < 3; // old broken stumps under the crown
+			const double Len = (bBare ? 6.0 : ash::Mix(19.f, 8.f, T)) * Rng.In(0.75f, 1.2f);
+			const FVector Dir = Around(A), Root = At(Z), Mid = Root + Dir * (Len * 0.55) + FVector(0, 0, Len * 0.10), End = Root + Dir * Len + FVector(0, 0, Len * Rng.In(0.2f, 0.45f));
+			Sticks.push_back({{Root, Mid, End}, {0.55, 0.36, 0.0}, 2});
+			if (!bBare) { Tips.push_back({End, Dir, 8.0}); Tips.push_back({Mid + FVector(0, 0, 1.5), (Dir + RandomDir(Rng) * 0.6).GetSafeNormal(), 7.0}); }
+		}
+		Tips.push_back({At(97.f), FVector(0.3, 0, 1), 7.0});
+	}
+};
+
+/** A spray of leaves. Its light comes from the shape of the whole crown, not from the flat card. */
+void AddSpray(FAshMeshBuilder& B, const FVector& Root, const FVector& Along, const FVector& Side, const FVector& Heart, float Tone, float Free)
+{
+	const FVector Out = (Root + Along * 0.5 - Heart).GetSafeNormal();
+	const float Ao = ash::Clamp01(0.55f + 0.45f * static_cast<float>(Out.Z));
+	const int32 V[4] = {B.Vert(Root - Side, FVector2D(0, 0), Paint(Ao * 0.8f, Tone, 0.3f)), B.Vert(Root + Side, FVector2D(1, 0), Paint(Ao * 0.8f, Tone, 0.3f)),
+		B.Vert(Root + Along + Side, FVector2D(1, 1), Paint(Ao, Tone, Free)), B.Vert(Root + Along - Side, FVector2D(0, 1), Paint(Ao, Tone, Free))};
+	for (const int32 I : V) { B.SetNormal(I, Out + FVector(0, 0, 0.5)); }
+	B.Quad(V[0], V[1], V[2], V[3], 1);
+}
+}
+
+UStaticMesh* AshMesh::Tree(UObject* Outer, UMaterialInterface* BarkMat, UMaterialInterface* LeafMat, int32 Wood, int32 Variant, bool bFar)
+{
+	const FLimbs L(Wood, Variant);
+	FAshMeshBuilder B;
+	static constexpr int32 Sides[] = {7, 5, 4, 3, 3};
+	const int32 Deepest = !bFar ? 9 : Wood == ash::Dead ? 3 : 2;
+	for (const FLimbs::FStick& S : L.Sticks)
+	{
+		if (S.Depth > Deepest) { continue; }
+		if (bFar) { AddStick(B, {S.P.front(), S.P.back()}, {S.R.front() * 1.15, S.R.back()}, 3, 0, 0.8f, 0.f, Variant + 3u, false, 0.8f); }
+		else { AddStick(B, S.P, S.R, Sides[FMath::Min(S.Depth, 4)], 0, 0.85f, S.Depth == 0 ? 1.2f : 0.f, Variant + 3u, false, 0.8f); }
+	}
+	if (Wood == ash::Dead) { return B.Finish(Outer, {BarkMat}, false); }
+
+	FRand Rng(Variant * 77u + Wood + 5u);
+	const FVector Heart(0, 0, Wood == ash::Pine ? 72 : 55);
+	for (size_t K = 0; K < L.Tips.size(); ++K)
+	{
+		if (bFar && K % 2) { continue; }
+		const FLimbs::FTip& T = L.Tips[K];
+		const double Big = bFar ? 1.55 : 1.0;
+		const float Tone = Rng.Next(), A = Rng.In(0.f, Tau);
+		if (Wood == ash::Willow) // long curtains
+		{
+			for (int32 C = 0; C < (bFar ? 1 : 3); ++C)
+			{
+				const FVector Root = T.P + RandomDir(Rng) * 3.0;
+				const double Long = FMath::Min(Root.Z - 4.0, static_cast<double>(Rng.In(24.f, 46.f)));
+				AddSpray(B, Root, Around(A + C, 3.0, -Long), Around(A + C * 1.1f, 4.2 * Big), Heart, Tone, 1.f);
+			}
+			continue;
+		}
+		const double Size = (Wood == ash::Pine ? 12.0 : 15.0) * Big;
+		for (int32 C = 0; C < (bFar ? 2 : 4); ++C)
+		{
+			const float Turn = A + C * Tau * 0.25f;
+			const FVector Way = (T.Dir * 0.5 + Around(Turn) + FVector(0, 0, Rng.In(-0.2f, 0.45f))).GetSafeNormal();
+			const FVector Side = (Around(Turn + Tau * 0.25f) + FVector(0, 0, Wood == ash::Pine ? 0.3 : Rng.In(-0.9f, 0.9f))).GetSafeNormal();
+			AddSpray(B, T.P - Way * Size * 0.35, Way * Size, Side * (Size * 0.46), Heart, Tone, 0.8f);
+		}
+	}
+	return B.Finish(Outer, {BarkMat, LeafMat}, false);
+}
+
 UStaticMesh* AshMesh::StoneBlock(UObject* Outer, UMaterialInterface* Mat, int32 Variant)
 {
 	FSolid S;

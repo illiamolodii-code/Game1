@@ -670,14 +670,12 @@ void AAshCharacter::Rise()
 
 void AAshCharacter::GoToCentre()
 {
-	FHitResult Ground;
-	FCollisionQueryParams Skip(FName(TEXT("Centre")), true, this);
-	if (GetWorld()->LineTraceSingleByChannel(Ground, FVector(0.0, 0.0, 30000.0), FVector(0.0, 0.0, -5000.0), ECC_Visibility, Skip))
-	{
-		Checkpoint = Ground.ImpactPoint + FVector(0.0, 0.0, 130.0);
-		if (AController* Who = GetController()) { Who->SetControlRotation(FRotator(4.f, 25.f, 0.f)); } // towards the moon
-		Respawn();
-	}
+	const AAshWorld* World = AAshWorld::Get(GetWorld());
+	if (!World) { return; }
+	const FTransform Home = World->GetSpawnTransform();
+	Checkpoint = Home.GetLocation();
+	if (AController* Who = GetController()) { Who->SetControlRotation(Home.Rotator()); }
+	Respawn();
 }
 
 void AAshCharacter::Respawn()

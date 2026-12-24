@@ -26,6 +26,9 @@ namespace AshMesh
 	/** The same tree (same Variant, same silhouette) for the distance. */
 	UStaticMesh* ConiferFar(UObject* Outer, UMaterialInterface* BarkMat, UMaterialInterface* LeafMat, int32 Variant);
 
+	/** Broad and bare trees, by ash::EWood (all but Fir); same scale and slots as Conifer. bFar: the cheap one for the distance. */
+	UStaticMesh* Tree(UObject* Outer, UMaterialInterface* BarkMat, UMaterialInterface* LeafMat, int32 Wood, int32 Variant, bool bFar);
+
 	/** One weathered hewn block, exactly a 100 cm cube. For boxes whose sides differ by less than about 2 times. */
 	UStaticMesh* StoneBlock(UObject* Outer, UMaterialInterface* Mat, int32 Variant);
 

@@ -16,7 +16,7 @@ import os
 
 import unreal
 
-VERSION = "36"
+VERSION = "37"
 ROOT = "/Game/Ash"
 ART = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Art", "Textures")
 MEL = unreal.MaterialEditingLibrary
@@ -625,24 +625,29 @@ def sky():
     # step. That is a lot of noise reads, but only 240 rows of pixels ask for them.
     g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
 struct FCloud {
-  // K = height in the slab, 0..1. Wide masses first, towers where they are thick, then edges eaten away by finer noise
-  float D(Texture2D N, SamplerState S, float2 P, float K, float2 Dr, float Storm, float Fine) {
-    float2 W = N.SampleLevel(S, P * 0.41 + Dr * 0.00035, 0).rg - 0.5;
-    float2 Q = P + W * 0.17 + Dr * 0.0009;
-    float2 A = N.SampleLevel(S, Q, 0).rg;
-    float C = A.r * 0.55 + A.g * 0.45;
-    float Shape = C - lerp(0.455, 0.35, Storm) - 0.24 * K * K - 0.10 * saturate(1 - K * 7);
-    if (Fine > 0.5 && Shape > -0.12) {
-      float3 E = N.SampleLevel(S, Q * 4.3 + K * float2(0.21, 0.13) - Dr * 0.0012, 0).rgb;
-      float F = N.SampleLevel(S, Q * 13.0 + K * float2(0.53, -0.37) + Dr * 0.002, 0).g;
-      Shape += (E.g - 0.5) * 0.30 + (F - 0.5) * 0.12;
+  // The noise texture read as a volume: two layers, shifted against each other, blended by height
+  float3 V(Texture2D N, SamplerState S, float3 P) {
+    float F = floor(P.z), W = P.z - F; W = W * W * (3 - 2 * W);
+    return lerp(N.SampleLevel(S, P.xy + F * float2(0.371, 0.173), 0).rgb, N.SampleLevel(S, P.xy + (F + 1) * float2(0.371, 0.173), 0).rgb, W);
+  }
+  // P in km. Flat bottoms, heads that swell where the air rises, edges eaten away by finer and faster noise
+  float D(Texture2D N, SamplerState S, float3 P, float T, float Storm, bool bFine) {
+    float K = saturate((P.z - 1.5) / 2.3);
+    float3 Q = float3(P.xy - float2(0.86, 0.50) * T * 0.030 * (1 + 0.35 * K), P.z);
+    float Mass = N.SampleLevel(S, Q.xy * 0.021 + 0.13, 0).r;
+    float3 A = V(N, S, float3(Q.xy * 0.066, Q.z * 0.75 + T * 0.006));
+    float C = A.r * 0.60 + A.g * 0.40 + (Mass - 0.5) * 0.55;
+    float Shape = C - lerp(0.485, 0.36, Storm) - 0.27 * K * K - 0.35 * saturate(1 - K * 9);
+    if (bFine && Shape > -0.16) {
+      float3 E = V(N, S, float3(Q.xy * 0.27, Q.z * 2.1 - T * 0.022));
+      float F = V(N, S, float3(Q.xy * 0.95, Q.z * 5.0 - T * 0.05)).g;
+      Shape += (E.g - 0.5) * 0.34 + (F - 0.5) * 0.17;
     }
-    return saturate(Shape * 7);
+    return saturate(Shape * 6);
   }
 } Cl;
 float3 D = -V;
 float Z = max(D.z, 0);
-float2 Dr = float2(0.86, 0.5) * T;
 float3 Mz = normalize(SunDir.xyz), Mx = normalize(cross(float3(0, 0, 1), Mz)), My = cross(Mz, Mx);
 float2 Mp = (floor(float2(dot(D, Mx), dot(D, My)) / 0.155 * 44) + 0.5) / 44;   // the blood moon in square texels
 float Front = step(0, dot(D, Mz)), Mr = length(Mp), Near = saturate(dot(D, Mz));
@@ -654,42 +659,48 @@ const float B4[16] = {0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5};
 uint2 Px = (uint2)Parameters.SvPosition.xy & 3;
 float Dot = (B4[Px.y * 4 + Px.x] + 0.5) / 16;
 float Tr = 1; float3 Glow = 0;
-[branch] if (D.z > 0.004) {
-  const int Num = 14;
-  float2 Way = D.xy / (Z + 0.13) * 0.115;
-  float Ds = 1.0 / Num / (0.35 + Z) * 5.0;
+float Far = 0;
+[branch] if (D.z > 0.012) {
+  const int Num = 26;
+  float T0 = 1.5 / D.z, T1 = min(3.8 / D.z, T0 + 9), Ds = (T1 - T0) / Num;
+  float Phase = 0.75 + 1.1 * pow(Near, 6) + 2.6 * pow(Near, 40);
+  float Seen = 0;
   for (int i = 0; i < Num; i++) {
-    float K = (i + Dot) / Num;
-    float2 P = Way * (1 + 0.55 * K);
-    float Dn = Cl.D(Noise, NoiseSampler, P, K, Dr, Storm, 1);
+    float At = T0 + (i + Dot) * Ds;
+    float3 P = D * At;
+    float K = saturate((P.z - 1.5) / 2.3);
+    float Dn = Cl.D(Noise, NoiseSampler, P, T, Storm, true);
     [branch] if (Dn > 0.01) {
-      float2 Ls = Mz.xy / Mz.z * 0.55 * 0.115;
-      float Sh = Cl.D(Noise, NoiseSampler, P + Ls * 0.14, K + 0.14, Dr, Storm, 1) + Cl.D(Noise, NoiseSampler, P + Ls * 0.36, K + 0.36, Dr, Storm, 0) * 1.6;
-      float Lit = exp(-Sh * 1.5);
-      float Powder = 1 - 0.55 * exp(-Dn * 3);
-      float3 Moonlit = float3(0.200, 0.290, 0.460) + (pow(Near, 5) * 0.55 + pow(Near, 22) * 1.9) * float3(1.0, 0.085, 0.070);  // red edges around the moon
-      float3 Body = lerp(float3(0.010, 0.016, 0.038), float3(0.040, 0.060, 0.115), K);
-      float3 Li = Body + Moonlit * Lit * Powder * lerp(1, 0.16, Storm);
-      Li = lerp(Li, Li * float3(0.42, 0.44, 0.5), Storm);
+      float Sh = Cl.D(Noise, NoiseSampler, P + Mz * 0.13, T, Storm, true) * 0.20 + Cl.D(Noise, NoiseSampler, P + Mz * 0.38, T, Storm, true) * 0.34
+               + Cl.D(Noise, NoiseSampler, P + Mz * 0.85, T, Storm, false) * 0.62 + Cl.D(Noise, NoiseSampler, P + Mz * 1.7, T, Storm, false) * 0.9;
+      float Lit = 0.78 * exp(-Sh * 3.6) + 0.22 * exp(-Sh * 0.9);     // second term: light that has bounced around inside
+      float Powder = 1 - 0.6 * exp(-Dn * 2.6);
+      float3 Moonlit = float3(0.300, 0.400, 0.600) * Phase * (1 - 0.5 * pow(Near, 5)) + (pow(Near, 5) * 0.60 + pow(Near, 24) * 2.0) * float3(1.0, 0.085, 0.070);  // red around the moon
+      float3 Body = lerp(float3(0.008, 0.013, 0.032), float3(0.042, 0.062, 0.120), K);
+      float3 Li = Body + Moonlit * Lit * Powder * lerp(1, 0.18, Storm);
+      Li *= lerp(1, float3(0.50, 0.52, 0.58), Storm);
       Li += Flash * float3(1.25, 0.10, 0.09) * (0.25 + 1.6 * Dn * (1 - K)) * 1.3;   // lit from inside
-      float A = 1 - exp(-Dn * Ds * 1.25);
+      float A = 1 - exp(-Dn * Ds * 5.5);
       Glow += Tr * A * Li;
+      Far += Tr * A * At; Seen += Tr * A;
       Tr *= 1 - A;
       if (Tr < 0.02) { break; }
     }
   }
+  Far = Far / max(Seen, 0.001);
 }
 float Thick = 1 - Tr;
 float2 Sc = floor(D.xy / (Z + 0.35) * 170);
 float Hash = frac(sin(dot(Sc, float2(12.9898, 78.233))) * 43758.5453);
 float Star = step(0.9965, Hash) * (0.35 + 0.65 * frac(Hash * 7919)) * smoothstep(0.08, 0.3, Z) * (1 - Front * step(Mr, 1.05)) * (1 - Storm);
-float High = Noise.SampleLevel(NoiseSampler, D.xy / (Z + 0.3) * float2(0.05, 0.16) + Dr * 0.0004, 0).b;   // thin high streaks behind
+float High = Noise.SampleLevel(NoiseSampler, D.xy / (Z + 0.3) * float2(0.05, 0.16) - float2(0.86, 0.5) * T * 0.0008, 0).b;   // thin high streaks behind
 float3 Back = lerp(float3(0.050, 0.088, 0.175), float3(0.011, 0.021, 0.056), saturate(Z * 1.6)) * lerp(1, 0.35, Storm);
 Back += smoothstep(0.5, 0.75, High) * (float3(0.020, 0.032, 0.060) + Sun * float3(0.16, 0.012, 0.014)) + Star * float3(0.55, 0.68, 0.95);
 Back += (Sun * float3(0.060, 0.030, 0.070) + Halo * float3(0.42, 0.025, 0.030)) * (1 - 0.7 * Storm);
 float MoonMask = Front * step(Mr, 1) * (1 - Thick * 0.5);
 float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.018, 0.028, 0.052), Storm);
-float3 Col = lerp(Back * Tr + Glow, Horizon, exp(-Z * 7.5) * 0.92);
+Glow = lerp(Horizon * Thick, Glow, exp(-Far * Far * 0.0042));    // distant clouds sink into the haze
+float3 Col = lerp(Back * Tr + Glow, Horizon, exp(-Z * 11) * 0.92);
 Col += Flash * float3(1.25, 0.10, 0.09) * 0.12;
 Col = lerp(Col, float3(1.9, 0.045, 0.02) * Disc, MoonMask * (1 - 0.85 * Storm) * (1 - 0.6 * Flash));   // last, so that no blue haze turns it pink
 return Col * Bright;

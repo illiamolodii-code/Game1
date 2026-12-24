@@ -1,5 +1,5 @@
 // g++ -std=c++20 -O2 Tests/core_tests.cpp -o /tmp/ash_tests && /tmp/ash_tests
-#include "../Source/Game1/Core/AshDeadCore.h"
+#include "../Source/Game1/Core/AshChurchCore.h"
 #include "../Source/Game1/Core/AshSynthCore.h"
 #include "../Source/Game1/Core/AshWorldCore.h"
 #include <cstdio>
@@ -68,6 +68,20 @@ int main()
 		for (const V2& H : HeapsAt) { float T; CHECK(Dist(H, LakeP) > LakeR + 10 && W.Normal(H.X, H.Y).Z > .85f && W.Canyon(H) < .05f, "heap at %.0f %.0f stands badly", H.X, H.Y); for (const FRoad& R : Roads) { CHECK(SegDist(H, R.A, R.B, T) > 7.f || Dist(H, Arenas[0].P) < 90 || Dist(H, Arenas[1].P) < 90 || Dist(H, Arenas[2].P) < 90, "heap at %.0f %.0f blocks a road", H.X, H.Y); } }
 		std::printf("dead: %d single bodies, %zu heaps; %zu / %zu triangles per body, vulture %zu, mound %zu\n", Num, std::size(HeapsAt), Near / dead::NumPoses, Far / dead::NumPoses, dead::Vulture(false).I.size() / 3, dead::Mound(1).I.size() / 3);
 	}
+	for (size_t K = 0; K < std::size(Churches); ++K)
+	{
+		const FChurchSite& C = Churches[K];
+		const float H = W.Height(C.P.X, C.P.Y);
+		float Low = 0, High = 0, Road = 1e9f;
+		for (int I = 0; I < 24; ++I) { const V2 P{C.P.X + 23 * std::cos(I * .2618f), C.P.Y + 23 * std::sin(I * .2618f)}; Low = std::min(Low, W.Height(P.X, P.Y) - H); High = std::max(High, W.Height(P.X, P.Y) - H); Road = std::min(Road, W.RoadDist(P)); CHECK(W.Canyon(P) < .01f && Dist(P, LakeP) > LakeR + 10, "church %zu in water or canyon", K); }
+		CHECK(Low > -.9f && High < .9f && Road > 3.f, "church %zu: ground %.1f..%.1f, road %.0f m", K, Low, High, Road);
+		ForLandmarks([&](const FLandmark& L) { CHECK(Dist(L.P, C.P) > L.R * .6f + 26.f, "church %zu stands in a landmark", K); });
+		for (const V2& Q : HeapsAt) { CHECK(Dist(Q, C.P) > 34.f, "church %zu stands on a heap", K); }
+		const FChurch B = church::Build(1337u, static_cast<int>(K));
+		CHECK(B.Stone.I.size() / 3 > 8000 && !B.Glass.I.empty() && B.Bodies.size() > 35 && B.Bishops.size() == 3, "church %zu is empty", K);
+		for (const FHellMesh* M : {&B.Stone, &B.Wood}) { for (const V3& P : M->P) { if (std::fabs(P.Y) < .75f && P.Z > .75f && P.Z < 2.3f && P.X > -22.f && P.X < 3.f) { CHECK(false, "church %zu: the middle is blocked at %.1f %.1f %.1f", K, P.X, P.Y, P.Z); break; } } }
+		std::printf("church %zu: %zu stone triangles, %zu other, %zu bodies, road %.0f m\n", K, B.Stone.I.size() / 3, (B.Wood.I.size() + B.Iron.I.size() + B.Glass.I.size() + B.Floor.I.size()) / 3, B.Bodies.size(), Road);
+	}
 	// hell: a free, walkable way from the foot of the shaft to the exit, well below the terrain, for any seed
 	for (uint32_t S : {1337u, 1u, 2u, 3u})
 	{
@@ -134,6 +148,11 @@ int main()
 	const auto Nat = W.Nature();
 	std::printf("grass cover %.0f%%, structures %zu boxes, nature %zu props\n", 100 * G / N, W.Structures().size(), Nat.size());
 	CHECK(G / N > 0.4f, "too little grass");
+	int Woods[NumWoods] = {}, Giants = 0;
+	for (const FProp& P : Nat) { if (P.bTree) { ++Woods[P.Wood]; Giants += P.Size > 22.f; } }
+	std::printf("trees: fir %d, pine %d, oak %d, dead %d, willow %d; %d giants\n", Woods[Fir], Woods[Pine], Woods[Oak], Woods[Dead], Woods[Willow], Giants);
+	for (int K : Woods) { CHECK(K > 20, "a kind of tree is missing"); }
+	CHECK(Dist(StartP, Maw.P) > 17.f && Dist(StartP, Maw.P) < 24.f && Dist(NobleP, StartP) < 9.f && Dist(NobleP, Maw.P) > 12.f, "start is not at the maw");
 	CHECK(FWorld(1337).Nature().size() == Nat.size(), "not deterministic");
 
 	// soundtrack: finite, audible, not clipped, louder in a fight

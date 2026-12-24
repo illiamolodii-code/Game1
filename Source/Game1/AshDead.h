@@ -16,6 +16,9 @@ class GAME1_API AAshDead : public AActor
 public:
 	AAshDead();
 	void Build(const ash::FWorld& World, int32 InSeed);
+	/** More bodies for places that have their own, e.g. churches. Call before the first Update. */
+	void Add(int32 Kind, const FTransform& At) { HeapAt[Kind].Add(At); }
+	void AddPerch(const FVector& At, float Yaw);
 	void Update(float Dt, const FVector& Eye, bool bUnderground);
 
 private:
@@ -26,6 +29,7 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> Close; // one per pose, full detail
 	UPROPERTY() TArray<TObjectPtr<UInstancedStaticMeshComponent>> Wide;  // the same poses, cheap
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Birds;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Sitting;
 
 	const ash::FWorld* Core = nullptr;
 	TArray<FTransform> HeapAt[ash::dead::NumPoses];

@@ -11,7 +11,7 @@ struct FPaintMesh : FHellMesh { std::vector<V3> C; void Fill(V3 Color) { C.resiz
 
 namespace dead
 {
-	constexpr int NumPoses = 7;   // the last one is impaled on a stake
+	constexpr int NumPoses = 8, Lying = 6, Stake = 6, Hang = 7;   // the first six lie on the ground
 	enum EPart { Head = 1, ArmL = 2, ArmR = 4, LegL = 8, LegR = 16, Torn = 32 };
 	struct FPose
 	{
@@ -34,6 +34,8 @@ namespace dead
 		{{0, 0, .24f}, {.34f, .10f, .14f}, {.56f, -.12f, .10f}, {.50f, .44f, .06f}, {.40f, .74f, .05f}, {.3f, -.1f, .12f}, {.3f, -.1f, .12f}, {-.34f, .22f, .30f}, {-.44f, .30f, .06f}, {-.22f, -.40f, .10f}, {.12f, -.62f, .07f}, ArmR, {.11f, .10f, .085f}},
 		// on the stake, limbs hanging
 		{{0, 0, 2.05f}, {.10f, 0, 2.48f}, {.30f, .05f, 2.70f}, {.22f, .30f, 2.24f}, {.30f, .34f, 1.92f}, {.24f, -.28f, 2.22f}, {.26f, -.36f, 1.90f}, {.08f, .18f, 1.62f}, {-.05f, .20f, 1.20f}, {.14f, -.16f, 1.64f}, {.08f, -.18f, 1.22f}, Torn, {.085f, .060f, .040f}},
+		// hanged by the neck: the origin is the noose, the head has fallen to the side
+		{{.02f, 0, -.72f}, {.0f, 0, -.30f}, {.10f, .10f, .06f}, {.02f, .24f, -.52f}, {.06f, .22f, -.80f}, {.0f, -.24f, -.52f}, {.04f, -.23f, -.82f}, {.06f, .10f, -1.16f}, {-.02f, .09f, -1.58f}, {.05f, -.10f, -1.16f}, {-.06f, -.11f, -1.56f}, 0, {.10f, .075f, .06f}},
 	};
 
 	/** Distance to a body and what is there: 0 skin, 1 cloth, 2 blood, 3 wood. */
@@ -82,7 +84,7 @@ namespace dead
 			D = SMax(D, -Cut - .035f * Rib, .02f);
 		}
 		if (B.Pelvis.Z > 1.f) { Rod({0, 0, -.6f}, {.12f, 0, 3.05f}, .062f, .012f, .015f, 3); } // the stake
-		else { const V3 Q{(P.X - .1f) / .62f, (P.Y + .05f) / .46f, P.Z / .022f}; const float E = (Len(Q) - 1.f) * .022f; if (E < Nearest) { Nearest = E; What = 2; } D = std::min(D, E); } // blood on the ground
+		else if (B.Pelvis.Z > 0.f) { const V3 Q{(P.X - .1f) / .62f, (P.Y + .05f) / .46f, P.Z / .022f}; const float E = (Len(Q) - 1.f) * .022f; if (E < Nearest) { Nearest = E; What = 2; } D = std::min(D, E); } // blood on the ground
 		return D + (What == 1 ? .010f * Noise3(P * 13.f, 3) : 0.f);
 	}
 
@@ -101,8 +103,8 @@ namespace dead
 	inline FPaintMesh Corpse(int Pose, float Cell)
 	{
 		const FPose& B = Poses[Pose];
-		const bool bStake = B.Pelvis.Z > 1.f;
-		const V3 Low = bStake ? V3{-.35f, -.6f, -.3f} : V3{-1.f, -.85f, -.12f}, High = bStake ? V3{.6f, .6f, 3.2f} : V3{1.2f, .9f, .55f};
+		const bool bStake = B.Pelvis.Z > 1.f, bHang = B.Pelvis.Z < 0.f;
+		const V3 Low = bHang ? V3{-.4f, -.55f, -1.8f} : bStake ? V3{-.35f, -.6f, -.3f} : V3{-1.f, -.85f, -.12f}, High = bHang ? V3{.45f, .55f, .4f} : bStake ? V3{.6f, .6f, 3.2f} : V3{1.2f, .9f, .55f};
 		const float Fat = std::max(0.f, Cell - .05f) * .4f;
 		FPaintMesh M;
 		const auto Cells = [&](float A, float C) { return static_cast<int>(std::ceil((C - A) / Cell)); };
@@ -180,12 +182,12 @@ inline std::vector<FDead> HeapBodies(int Index, uint32_t Seed)
 	{
 		const float R = 7.2f * std::sqrt((I + .5f) / 135.f), A = I * 2.39996f + Rng.In(-.2f, .2f);
 		const float Slope = (dead::MoundTop(R + .4f) - dead::MoundTop(std::max(0.f, R - .4f))) / .8f;
-		Out.push_back({{R * std::cos(A), R * std::sin(A), std::max(dead::MoundTop(R), -.05f) + Rng.In(-.02f, .42f)}, Unit({-Slope * std::cos(A) + Rng.In(-.35f, .35f), -Slope * std::sin(A) + Rng.In(-.35f, .35f), 1}), Rng.In(0, 360), Rng.In(.92f, 1.1f), I % (dead::NumPoses - 1)});
+		Out.push_back({{R * std::cos(A), R * std::sin(A), std::max(dead::MoundTop(R), -.05f) + Rng.In(-.02f, .42f)}, Unit({-Slope * std::cos(A) + Rng.In(-.35f, .35f), -Slope * std::sin(A) + Rng.In(-.35f, .35f), 1}), Rng.In(0, 360), Rng.In(.92f, 1.1f), I % dead::Lying});
 	}
 	for (int I = 0; I < 5; ++I) // stakes around it
 	{
 		const float A = I * 1.2566f + Rng.In(-.4f, .4f), R = Rng.In(8.f, 11.f);
-		Out.push_back({{R * std::cos(A), R * std::sin(A), 0}, Unit({Rng.In(-.15f, .15f), Rng.In(-.15f, .15f), 1}), Rng.In(0, 360), Rng.In(1.f, 1.35f), dead::NumPoses - 1});
+		Out.push_back({{R * std::cos(A), R * std::sin(A), 0}, Unit({Rng.In(-.15f, .15f), Rng.In(-.15f, .15f), 1}), Rng.In(0, 360), Rng.In(1.f, 1.35f), dead::Stake});
 	}
 	return Out;
 }
