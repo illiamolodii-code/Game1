@@ -10,6 +10,7 @@ class AAshCharacter;
 class AAshDead;
 class AAshHell;
 class UAshSynthComponent;
+class AAshTower;
 class UDirectionalLightComponent;
 class UExponentialHeightFogComponent;
 class UInstancedStaticMeshComponent;
@@ -53,6 +54,8 @@ public:
 
 	void Build();
 	FTransform GetSpawnTransform() const;
+	/** True where nobody should ever be: under the ground, under hell or behind the wall around the world. */
+	bool IsLost(const FVector& At) const;
 	float GroundZ(const FVector& At) const; // cm
 	void Sfx(ash::ESfx Sound, float Gain = 1.f);
 	void Say(const FString& Text, float Seconds = 5.f);
@@ -77,6 +80,8 @@ public:
 private:
 	void BuildTerrain();
 	void BuildBoxes();
+	void BuildBorder();
+	void TickWallTest(AAshCharacter* Hero);
 	void BuildLook();
 	void AddShrine(const FVector& Floor);
 	void MakeRing(FAshGrassRing& Ring, int32 InCount, float InCell, float InSpacing, UStaticMesh* InMesh, bool bShadow);
@@ -102,6 +107,7 @@ private:
 
 	UPROPERTY() TObjectPtr<AAshHell> Hell;
 	UPROPERTY() TObjectPtr<AAshDead> Dead;
+	UPROPERTY() TObjectPtr<AAshTower> Tower;
 
 	ash::FWorld Core;
 	FAshGrassRing Near, Far;

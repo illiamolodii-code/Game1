@@ -121,6 +121,8 @@ struct FLandmark { V2 P; float R; float H; };
 struct FPeak { V2 P; float R; float H; };
 
 inline constexpr float HalfExtent = 1800.f;   // terrain
+inline constexpr float WallHalf = 1776.f;     // the brick wall around the world: its middle line
+inline constexpr float WallThick = 4.f, WallLift = 26.f, WallStep = 24.f; // height above the highest ground beside it
 inline constexpr float PlayRadius = 1050.f;   // rim mountains start after this
 
 inline constexpr FLandmark Sanctuary{{-620, -520}, 26, 24};
@@ -307,6 +309,44 @@ struct FWorld
 		G *= Smooth((Dist(P, LakeP) - LakeR + 2.f) / 8.f) * (1.f - Clamp01(Canyon(P) * 4.f));
 		G *= Smooth((Normal(X, Y).Z - 0.74f) / 0.14f);
 		return G * Smooth((Fbm(X / 55.f, Y / 55.f, Seed + 9, 2) + 0.75f) / 0.5f);
+	}
+
+	// ---- the edge of the world: a brick wall with towers that follows the mountains. Solid pieces, then battlements (only to look at)
+	void Border(std::vector<FBox3>& Solid, std::vector<FBox3>& Teeth) const
+	{
+		const int Num = static_cast<int>(WallHalf * 2.f / WallStep + 0.5f);
+		for (int Side = 0; Side < 4; ++Side)
+		{
+			const auto At = [&](float Along, float Out) // Out: towards the void
+			{
+				const float D = WallHalf + Out;
+				return Side == 0 ? V2{D, Along} : Side == 1 ? V2{-D, Along} : Side == 2 ? V2{Along, D} : V2{Along, -D};
+			};
+			const auto Box = [&](std::vector<FBox3>& To, float Along, float Out, float Long, float Deep, float Z0, float Z1)
+			{
+				const V2 P = At(Along, Out);
+				To.push_back({{P.X, P.Y, (Z0 + Z1) * 0.5f}, {Side < 2 ? Deep : Long, Side < 2 ? Long : Deep, Z1 - Z0}, 0, EMat::Stone});
+			};
+			for (int I = 0; I < Num; ++I)
+			{
+				const float Mid = -WallHalf + (I + 0.5f) * WallStep;
+				float Low = 1e9f, High = -1e9f;
+				for (float A = -WallStep; A <= WallStep; A += 4.f)
+				{
+					for (float O = -12.f; O <= 12.f; O += 6.f) { const V2 P = At(Mid + A, O); const float H = Height(P.X, P.Y); Low = std::min(Low, H); High = std::max(High, H); }
+				}
+				const float Top = std::ceil((High + WallLift) / 2.f) * 2.f, Foot = Low - 12.f;
+				Box(Solid, Mid, 0, WallStep, WallThick, Foot, Top);
+				for (int K = 0; K < 5; ++K) { Box(Teeth, Mid + (K - 2) * 4.8f, -WallThick * 0.5f + 0.5f, 2.6f, 1.f, Top, Top + 2.2f); }
+				if (I % 4) { Box(Solid, Mid - WallStep * 0.5f, 0, 3.f, WallThick + 2.4f, Foot, Top - 5.f); } // a buttress
+				Box(Teeth, Mid, 0, WallStep, WallThick + 0.7f, Top - 3.2f, Top - 2.2f); // a ledge under the battlements
+				if (I % 4 == 0) // a tower at every fourth joint; the first one stands on the corner
+				{
+					Box(Solid, Mid - WallStep * 0.5f, 0, 9.f, 9.f, Foot, Top + 9.f);
+					for (int K = 0; K < 9; ++K) { if (K != 4) { Box(Teeth, Mid - WallStep * 0.5f + (K % 3 - 1) * 3.6f, (K / 3 - 1) * 3.6f, 1.8f, 1.8f, Top + 9.f, Top + 11.f); } }
+				}
+			}
+		}
 	}
 
 	// ---- authored structures

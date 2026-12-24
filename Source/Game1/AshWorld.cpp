@@ -9,6 +9,8 @@
 #include "AshNoble.h"
 #include "AshNatureMeshes.h"
 #include "AshSynthComponent.h"
+#include "AshTower.h"
+#include "Components/BoxComponent.h"
 #include "AshUtil.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -32,7 +34,8 @@
 #include "UnrealClient.h"
 
 static TAutoConsoleVariable<int32> CVarRenderLines(TEXT("ash.RenderLines"), 0, TEXT("Pixel rows on screen: fewer rows, bigger pixels. 0 = as the quality mode says."));
-static TAutoConsoleVariable<int32> CVarSound(TEXT("ash.Sound"), 0, TEXT("1 = music and effects, 0 = silence. Read when the level starts."));
+static TAutoConsoleVariable<int32> CVarSound(TEXT("ash.Sound"), 0, TEXT("1 = wind and sound effects, 0 = none"));
+static TAutoConsoleVariable<float> CVarMusic(TEXT("ash.Music"), 0.7f, TEXT("Music volume, 0 = no music"));
 static TAutoConsoleVariable<float> CVarWeather(TEXT("ash.Weather"), 1.f, TEXT("How much rain and mist: 0 = none, 1 = normal"));
 static TAutoConsoleVariable<int32> CVarEnemies(TEXT("ash.Enemies"), 0, TEXT("1 = spirits in the ruins, 0 = nobody. Read when the level starts."));
 static TAutoConsoleVariable<int32> CVarQuality(TEXT("ash.Quality"), 1, TEXT("0 = speed, 1 = balance, 2 = beauty"));
@@ -110,7 +113,7 @@ float AAshWorld::GroundZ(const FVector& At) const
 	return Core.Height(static_cast<float>(At.X) / M, static_cast<float>(At.Y) / M) * M;
 }
 
-void AAshWorld::Sfx(ash::ESfx Sound, float Gain) { if (Synth->IsPlaying()) { Synth->Play(Sound, Gain); } }
+void AAshWorld::Sfx(ash::ESfx Sound, float Gain) { if (CVarSound.GetValueOnGameThread() != 0) { Synth->Play(Sound, Gain); } }
 void AAshWorld::Say(const FString& Text, float Seconds) { Message = Text; MessageTime = Seconds; }
 
 // ------------------------------------------------------------------------------------------- build
@@ -124,10 +127,13 @@ void AAshWorld::Build()
 	BuildLook();
 	BuildTerrain();
 	BuildBoxes();
+	BuildBorder();
 	Hell = GetWorld()->SpawnActor<AAshHell>();
 	Hell->Build(Seed);
 	Dead = GetWorld()->SpawnActor<AAshDead>();
 	Dead->Build(Core, Seed);
+	Tower = GetWorld()->SpawnActor<AAshTower>();
+	Tower->Build();
 	AddShrine(Hell->ShrineSpot()); // the way back to life begins at the foot of the shaft
 
 	GrassMat = AshU::MakeMaterial(this, TEXT("M_PixelGrass"), FLinearColor(0.35f, 0.3f, 0.1f));
@@ -150,7 +156,6 @@ void AAshWorld::Build()
 	GetWorld()->SpawnActor<AAshNoble>(Noble + FVector(0.0, 0.0, GroundZ(Noble)), FRotator(0.f, ash::NobleYaw, 0.f));
 	GetWorld()->SpawnActor<AAshChurch>()->Build(Core, Seed, Dead);
 	if (FParse::Param(FCommandLine::Get(), TEXT("AshBishop"))) { AAshBishop::Show(*this); } // only for their pictures
-	if (CVarSound.GetValueOnGameThread() != 0) { Synth->Start(); }
 	UE_LOG(LogTemp, Display, TEXT("[Ash] world built in %.1f s"), FPlatformTime::Seconds() - Start);
 }
 
@@ -290,6 +295,130 @@ void AAshWorld::BuildTerrain()
 	const float Size = (ash::LakeR + 14.f) * 2.f * M;
 	UStaticMeshComponent* Lake = AshU::AddBox(this, GetRootComponent(), FVector(ash::LakeP.X * M, ash::LakeP.Y * M, ash::WaterZ * M - 10.f), FVector(Size, Size, 20.f), WaterMat, false);
 	Lake->SetCastShadow(false);
+}
+
+void AAshWorld::BuildBorder()
+{
+	UMaterialInstanceDynamic* Brick = AshU::MakeMaterial(this, TEXT("M_Pixel"), FLinearColor(0.36f, 0.125f, 0.085f));
+	Brick->SetScalarParameterValue(TEXT("Rough"), 0.75f);
+	Brick->SetScalarParameterValue(TEXT("Tile"), 260.f);
+	Brick->SetScalarParameterValue(TEXT("Puddles"), 0.f);
+	Brick->SetScalarParameterValue(TEXT("Brick"), 90.f);
+	Brick->SetScalarParameterValue(TEXT("Mortar"), 3.5f);
+	WetMats.Add(Brick);
+
+	std::vector<ash::FBox3> Solid, Teeth;
+	Core.Border(Solid, Teeth);
+	struct FPiece { TArray<FVector> Verts, Normals; TArray<int32> Tris; TArray<FLinearColor> Colors; };
+	TMap<FIntPoint, FPiece> Pieces[2]; // cut into squares, so that only the part in sight is drawn
+	for (int32 Kind = 0; Kind < 2; ++Kind)
+	{
+		for (const ash::FBox3& B : Kind == 0 ? Solid : Teeth)
+		{
+			FPiece& To = Pieces[Kind].FindOrAdd(FIntPoint(FMath::FloorToInt32(B.C.X / 450.f), FMath::FloorToInt32(B.C.Y / 450.f)));
+			const FVector C(B.C.X * M, B.C.Y * M, B.C.Z * M), H(B.S.X * M * 0.5f, B.S.Y * M * 0.5f, B.S.Z * M * 0.5f);
+			for (int32 F = 0; F < 6; ++F)
+			{
+				const int32 Ax = F / 2, U = (Ax + 1) % 3, V = (Ax + 2) % 3;
+				const double Way = F % 2 ? -1.0 : 1.0;
+				if (Ax == 2 && Way < 0.0) { continue; } // nobody sees the underside
+				FVector N = FVector::ZeroVector;
+				N[Ax] = Way;
+				const int32 First = To.Verts.Num();
+				for (int32 K = 0; K < 4; ++K)
+				{
+					FVector P = C;
+					P[Ax] += Way * H[Ax];
+					P[U] += (K == 1 || K == 2 ? 1.0 : -1.0) * H[U];
+					P[V] += (K >= 2 ? 1.0 : -1.0) * H[V];
+					To.Verts.Add(P); To.Normals.Add(N); To.Colors.Add(FLinearColor::White * (Kind == 0 ? 1.f : 0.85f));
+				}
+				if (Way > 0.0) { To.Tris.Append({First, First + 2, First + 1, First, First + 3, First + 2}); }
+				else { To.Tris.Append({First, First + 1, First + 2, First, First + 2, First + 3}); }
+			}
+		}
+		for (const TPair<FIntPoint, FPiece>& Pair : Pieces[Kind])
+		{
+			UProceduralMeshComponent* Part = NewObject<UProceduralMeshComponent>(this);
+			Part->SetupAttachment(GetRootComponent());
+			Part->bUseAsyncCooking = false;
+			Part->bAffectDynamicIndirectLighting = false;
+			Part->bAffectDistanceFieldLighting = false;
+			if (Kind == 0) { Part->SetCollisionProfileName(TEXT("BlockAll")); } else { Part->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
+			Part->RegisterComponent();
+			Part->CreateMeshSection_LinearColor(0, Pair.Value.Verts, Pair.Value.Tris, Pair.Value.Normals, TArray<FVector2D>(), Pair.Value.Colors, TArray<FProcMeshTangent>(), Kind == 0);
+			Part->SetMaterial(0, Brick);
+		}
+	}
+
+	// The bricks can be climbed and jumped, so an invisible wall goes on from them up to the sky and down below the ground.
+	// Only the player bumps into it: nothing can be held on to, spells fly through.
+	constexpr double Deep = 60.0, Low = -400.0, High = 4000.0;
+	const double Inner = ash::WallHalf - ash::WallThick * 0.5 + 0.3, Mid = Inner + Deep * 0.5;
+	for (int32 Side = 0; Side < 4; ++Side)
+	{
+		UBoxComponent* Block = NewObject<UBoxComponent>(this);
+		Block->SetupAttachment(GetRootComponent());
+		const double Way = Side % 2 ? -1.0 : 1.0, Long = ash::HalfExtent + Deep;
+		Block->SetBoxExtent((Side < 2 ? FVector(Deep * 0.5, Long, (High - Low) * 0.5) : FVector(Long, Deep * 0.5, (High - Low) * 0.5)) * M);
+		Block->SetRelativeLocation(FVector(Side < 2 ? Mid * Way : 0.0, Side < 2 ? 0.0 : Mid * Way, (High + Low) * 0.5) * M);
+		Block->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Block->SetCollisionObjectType(ECC_WorldStatic);
+		Block->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Block->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		Block->SetCanEverAffectNavigation(false);
+		Block->RegisterComponent();
+	}
+}
+
+bool AAshWorld::IsLost(const FVector& At) const
+{
+	const double X = At.X / M, Y = At.Y / M, Z = At.Z / M;
+	if (FMath::Max(FMath::Abs(X), FMath::Abs(Y)) > ash::WallHalf + 1.0) { return true; }
+	const double HX = X - ash::Maw.P.X, HY = Y - ash::Maw.P.Y;
+	const bool bHell = HX > -45.0 && HX < 215.0 && HY > -150.0 && HY < 75.0;
+	return Z < (bHell ? ash::hell::Deep - 30.0 : Core.Height(static_cast<float>(X), static_cast<float>(Y)) - 25.0);
+}
+
+// Wall check without a human: -AshWall pushes the shape of the player outwards along the whole edge at several heights,
+// then drops the player under the ground and behind the wall. Numbers go to the log.
+void AAshWorld::TickWallTest(AAshCharacter* Hero)
+{
+	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("AshWall"));
+	if (!bEnabled || Clock < 4.f) { return; }
+	static int32 Stage = 0;
+	static float Next = 0.f;
+	if (Clock < Next) { return; }
+	if (Stage == 0)
+	{
+		int32 Tries = 0, Leaks = 0, Bricks = 0;
+		for (int32 Side = 0; Side < 4; ++Side)
+		{
+			for (float A = -1765.f; A <= 1765.f; A += 5.f)
+			{
+				for (const float Up : {2.f, 12.f, 24.f, 60.f, 900.f})
+				{
+					const float Way = Side % 2 ? -1.f : 1.f;
+					const auto P = [&](float D) { return Side < 2 ? FVector2D(D * Way, A) : FVector2D(A, D * Way); };
+					const FVector2D From = P(1766.f), To = P(1840.f);
+					const double Z = (Core.Height(From.X, From.Y) + Up) * M;
+					FHitResult Hit;
+					FCollisionQueryParams Params(FName(TEXT("Ash")), false, Hero);
+					++Tries;
+					const bool bHit = GetWorld()->SweepSingleByChannel(Hit, FVector(From.X * M, From.Y * M, Z), FVector(To.X * M, To.Y * M, Z), FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(38.f, 92.f), Params);
+					Leaks += bHit ? 0 : 1;
+					Bricks += bHit && Cast<UProceduralMeshComponent>(Hit.GetComponent()) ? 1 : 0;
+				}
+			}
+		}
+		UE_LOG(LogTemp, Display, TEXT("[Ash] wall: %d pushes, %d leaks, %d stopped by brick or ground"), Tries, Leaks, Bricks);
+	}
+	else { UE_LOG(LogTemp, Display, TEXT("[Ash] wall: rescue %d, player at %s m, %s"), Stage, *(Hero->GetActorLocation() / M).ToCompactString(), IsLost(Hero->GetActorLocation()) ? TEXT("LOST") : TEXT("safe")); }
+	static const FVector Traps[] = {FVector(300.0, 100.0, -80.0), FVector(-1795.0, 0.0, 300.0), FVector(-450.0, -480.0, -190.0)};
+	if (Stage >= static_cast<int32>(UE_ARRAY_COUNT(Traps))) { FPlatformMisc::RequestExit(false); Next = 1e9f; return; }
+	Hero->SetActorLocation(Traps[Stage] * M, false, nullptr, ETeleportType::TeleportPhysics);
+	++Stage;
+	Next = Clock + 2.5f;
 }
 
 void AAshWorld::BuildBoxes()
@@ -551,6 +680,10 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	Post->Settings.MotionBlurAmount = CVarBlur.GetValueOnGameThread();
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
+	Tower->Update(Dt, Storm, F, Below > 0.9f);
+	const FVector ToTower = (FVector(ash::tower::P.X, ash::tower::P.Y, 2600.0 * ash::tower::Scale) * M - Eye).GetSafeNormal();
+	SkyMat->SetVectorParameterValue(TEXT("Tower"), FLinearColor(ToTower));
+	SkyMat->SetVectorParameterValue(TEXT("Spark"), Tower->GetSpark());
 	const FVector HellEye = Hero ? Hero->GetActorLocation() : FVector::ZeroVector;
 	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.022f, 0.037f, 0.072f), Storm);
 	Fog->SetFogInscatteringColor(FMath::Lerp(Haze + FLinearColor(0.17f, 0.020f, 0.022f) * F, Hell->AirColor(HellEye), Below));
@@ -599,7 +732,9 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 		Thunder[I] -= Dt;
 		if (Thunder[I] <= 0.f) { Sfx(ash::ESfx::Thunder, 0.9f); Thunder.RemoveAt(I); }
 	}
-	Synth->SetMood(0.f, 0.2f + 0.8f * Storm);
+	const float Music = FMath::Clamp(CVarMusic.GetValueOnGameThread(), 0.f, 1.5f), Effects = CVarSound.GetValueOnGameThread() != 0 ? 1.f : 0.f;
+	Synth->SetMix(Music, Effects, 0.2f + 0.8f * Storm);
+	if (Music + Effects > 0.f && !Synth->IsPlaying()) { Synth->Start(); UE_LOG(LogTemp, Display, TEXT("[Ash] music started, volume %.2f"), Music); }
 }
 
 void AAshWorld::Tick(float DeltaSeconds)
@@ -632,6 +767,7 @@ void AAshWorld::Tick(float DeltaSeconds)
 	}
 
 	TickShots(DeltaSeconds, Hero);
+	TickWallTest(Hero);
 	TickBench(DeltaSeconds);
 
 	const int32 Mode = FMath::Clamp(CVarQuality.GetValueOnGameThread(), 0, 2);

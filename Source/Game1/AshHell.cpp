@@ -348,7 +348,7 @@ void AAshHell::TickShots(float Dt, AAshCharacter* Hero)
 		{
 			if (Stop.ParseIntoArray(N, TEXT(",")) < 4) { continue; }
 			const float X = FCString::Atof(*N[0]), Y = FCString::Atof(*N[1]);
-			Out.Add(FView{FVector(X - Core.O.X, Y - Core.O.Y, World.Height(X, Y) + 1.f - Core.O.Z), FCString::Atof(*N[3]), FCString::Atof(*N[2])});
+			Out.Add(FView{FVector(X - Core.O.X, Y - Core.O.Y, World.Height(X, Y) + 3.f - Core.O.Z), FCString::Atof(*N[3]), FCString::Atof(*N[2])});
 		}
 		return Out;
 	}();

@@ -1,6 +1,7 @@
-// Procedural soundtrack and sound effects. Pure C++, tested in Tests/.
-// Dungeon synth (organ, flute) always plays; hard synthwave (kick, gated bass, arp) fades in with Intensity.
+// Mixes the soundtrack (AshMusicCore.h) with wind and sound effects. Pure C++, tested in Tests/.
 #pragma once
+
+#include "AshMusicCore.h"
 
 #include <algorithm>
 #include <atomic>
@@ -14,10 +15,11 @@ enum class ESfx : uint8_t { Shot, Zap, Fire, Sword, Hit, Stomp, Thunder, Jump, H
 class FSynth
 {
 public:
-	std::atomic<float> Intensity{0.f};   // 0 exploration, 1 boss fight
+	std::atomic<float> MusicGain{1.f};   // 0 silences the music and holds it where it is
+	std::atomic<float> FxGain{1.f};      // wind and effects
 	std::atomic<float> Wind{0.3f};
 
-	void Init(float InRate) { Rate = InRate; }
+	void Init(float InRate) { Rate = InRate; Track.Init(InRate); }
 	void Trigger(ESfx S, float Gain = 1.f)
 	{
 		Gains[static_cast<int>(S)].store(Gain);
@@ -31,14 +33,14 @@ public:
 			const uint32_t C = Count[K].load();
 			if (C != Seen[K]) { Seen[K] = C; Age[K] = 0.f; Vol[K] = Gains[K].load(); }
 		}
-		const float Target = Intensity.load(), WindT = Wind.load();
+		const float MusicT = MusicGain.load(), FxT = FxGain.load(), WindT = Wind.load();
 		for (int I = 0; I < Frames; ++I)
 		{
-			Heat += (Target - Heat) * 0.6f / Rate;
+			MusicS += (MusicT - MusicS) * 4.f / Rate;
 			WindS += (WindT - WindS) * 0.5f / Rate;
 			float L = 0, R = 0;
-			Music(L, R);
-			const float S = Effects();
+			if (MusicT > 0.f || MusicS > 0.001f) { Track.Next(L, R); L *= MusicS; R *= MusicS; }
+			const float S = FxT > 0.f ? (Effects() + Air()) * FxT : 0.f;
 			Out[I * 2] = Soft(L + S);
 			Out[I * 2 + 1] = Soft(R + S);
 		}
@@ -47,12 +49,8 @@ public:
 private:
 	static constexpr int NumSfx = static_cast<int>(ESfx::Count);
 	static constexpr float Tau = 6.2831853f;
-	float Rate = 48000.f, Heat = 0.f, WindS = 0.3f;
-	double Beat = 0.0;
-	float Pad[4] = {}, PadHz[4] = {146.8f, 174.6f, 220.f, 73.4f}, FluteP = 0, FluteHz = 440, FluteA = 0;
-	float BassP = 0, BassLp = 0, BassLp2 = 0, ArpP = 0, KickP = 0, WindLp = 0, PadLp = 0;
-	float Echo[2][48000] = {};
-	int EchoI = 0;
+	float Rate = 48000.f, MusicS = 0.f, WindS = 0.3f, Time = 0.f, WindLp = 0.f;
+	FMusic Track;
 	uint32_t Rng = 22222u;
 	std::atomic<uint32_t> Count[NumSfx] = {};
 	std::atomic<float> Gains[NumSfx] = {};
@@ -60,71 +58,15 @@ private:
 	float Age[NumSfx] = {99, 99, 99, 99, 99, 99, 99, 99, 99, 99}, Vol[NumSfx] = {}, Ph[NumSfx] = {}, Lp[NumSfx] = {};
 
 	static float Soft(float X) { return std::tanh(X * 0.9f); }
-	static float Hz(float Midi) { return 440.f * std::pow(2.f, (Midi - 69.f) / 12.f); }
 	float Rand() { Rng ^= Rng << 13; Rng ^= Rng >> 17; Rng ^= Rng << 5; return static_cast<float>(Rng) / 2147483648.f - 1.f; }
 	float Step(float& P, float F) { P += F / Rate; P -= std::floor(P); return P; }
 
-	void Music(float& L, float& R)
+	float Air() // wind
 	{
-		static const int Chords[4][3] = {{50, 53, 57}, {46, 50, 53}, {43, 46, 50}, {45, 49, 52}}; // Dm Bb Gm A
-		static const int Tune[16] = {74, 0, 77, 76, 74, 0, 70, 0, 72, 70, 69, 0, 67, 69, 73, 0};
-		static const int Arp[8] = {0, 1, 2, 1, 0, 2, 1, 2};
-		Beat += 108.0 / 60.0 / Rate;
-		if (Beat >= 64.0) { Beat -= 64.0; }
-		const int Bar = static_cast<int>(Beat / 8.0) % 4;
-		const float B1 = static_cast<float>(Beat - std::floor(Beat));
-		const double Q = Beat * 4.0;
-		const float S16 = static_cast<float>(Q - std::floor(Q));
-		const int I16 = static_cast<int>(Q);
-
-		// organ
-		float O = 0;
-		for (int K = 0; K < 4; ++K)
-		{
-			const float T = Hz(static_cast<float>(K < 3 ? Chords[Bar][K] : Chords[Bar][0] - 12));
-			PadHz[K] += (T - PadHz[K]) * 12.f / Rate;
-			const float P = Step(Pad[K], PadHz[K]) * Tau;
-			O += std::sin(P) + 0.45f * std::sin(P * 2.f) + 0.25f * std::sin(P * 3.f) + 0.14f * std::sin(P * 5.f);
-		}
-		PadLp += (O - PadLp) * 0.18f;
-		const float Organ = PadLp * 0.045f;
-
-		// flute, one note every two beats
-		const int Note = Tune[static_cast<int>(Beat / 2.0) % 16];
-		if (Note) { FluteHz += (Hz(static_cast<float>(Note)) - FluteHz) * 30.f / Rate; }
-		FluteA += ((Note ? 1.f : 0.f) - FluteA) * 5.f / Rate;
-		const float FP = Step(FluteP, FluteHz * (1.f + 0.004f * std::sin(static_cast<float>(Beat) * 18.f)));
-		const float Flute = (std::sin(FP * Tau) + 0.2f * std::sin(FP * 2.f * Tau) + 0.03f * Rand()) * FluteA * 0.06f * (1.f - 0.4f * Heat);
-
-		// synthwave
-		const float KickE = std::exp(-B1 * 7.f);
-		const float Kick = std::sin(Step(KickP, 46.f + 150.f * std::exp(-B1 * 28.f)) * Tau) * KickE;
-		const float Duck = 1.f - 0.75f * std::exp(-B1 * 6.f) * Heat;
-		const float BP = Step(BassP, Hz(static_cast<float>(Chords[Bar][0] - 12 + ((I16 % 8) == 6 ? 12 : 0))));
-		const float Cut = 0.02f + 0.16f * std::exp(-S16 * 5.f) * (0.5f + 0.5f * Heat);
-		BassLp += ((BP * 2.f - 1.f) + (BP < 0.4f ? 0.6f : -0.6f) - BassLp) * Cut;
-		BassLp2 += (BassLp - BassLp2) * Cut * 1.6f;
-		const float Bass = std::tanh(BassLp2 * 2.6f) * std::exp(-S16 * 1.6f) * Duck;
-		const float B2 = static_cast<float>(std::fmod(Beat + 1.0, 2.0));
-		const float Snare = Rand() * std::exp(-B2 * 9.f) * 0.22f;
-		const float Hat = Rand() * std::exp(-static_cast<float>(std::fmod(Beat + 0.5, 1.0)) * 34.f) * 0.09f;
-		const float AP = Step(ArpP, Hz(static_cast<float>(Chords[Bar][Arp[I16 % 8]] + 24)));
-		const float ArpS = (AP < 0.35f ? 1.f : -1.f) * std::exp(-S16 * 3.5f) * 0.055f * Duck;
-		const float Drive = Heat * (0.5f * Kick + 0.36f * Bass + Snare + Hat + ArpS);
-
+		Time += 1.f / Rate;
+		if (Time > 1000.f) { Time -= 1000.f; }
 		WindLp += (Rand() - WindLp) * (0.012f + 0.02f * WindS);
-		const float Air = WindLp * (0.25f + WindS) * (0.7f + 0.3f * std::sin(static_cast<float>(Beat) * 0.39f));
-
-		// long stereo echo stands in for a cathedral
-		const int N = static_cast<int>(std::min(47999.f, Rate * 0.41f));
-		const float EL = Echo[0][EchoI], ER = Echo[1][EchoI];
-		Echo[0][EchoI] = Flute + Organ * 0.5f + Heat * ArpS + ER * 0.52f;
-		Echo[1][EchoI] = Organ * 0.5f + EL * 0.52f;
-		EchoI = (EchoI + 1) % N;
-
-		const float Dry = Organ * Duck + Flute + Drive + Air;
-		L += Dry + EL * 0.6f;
-		R += Dry + ER * 0.6f;
+		return WindLp * (0.25f + WindS) * (0.7f + 0.3f * std::sin(Time * 0.7f));
 	}
 
 	float Effects()

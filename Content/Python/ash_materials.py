@@ -16,7 +16,7 @@ import os
 
 import unreal
 
-VERSION = "39"
+VERSION = "42"
 ROOT = "/Game/Ash"
 ART = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Art", "Textures")
 MEL = unreal.MaterialEditingLibrary
@@ -271,12 +271,12 @@ for (int i = 0; i < 2; ++i) {
       float R1 = A.H(Id + 7), R2 = A.H(Id + 31);
       Shift += float2(R1, R2) * 5;                                   // every block is cut from another piece
       float Wob = (Noise.SampleGrad(NoiseSampler, uv / 260, gx / 260, gy / 260).b - 0.5) * Brick * 0.07;
-      float D = min(Edge.x, Edge.y) + Wob, Px = length(gx) + length(gy), Fade = saturate(Brick * 0.10 / Px);
-      J = (1 - smoothstep(Brick * 0.012, Brick * 0.035, D)) * Fade;
+      float D = min(Edge.x, Edge.y) + Wob, Px = length(gx) + length(gy), Fade = saturate(Brick * 0.10 * Mortar / Px);
+      J = (1 - smoothstep(Brick * 0.012 * Mortar, Brick * 0.035 * Mortar, D)) * Fade;
       float Round = (1 - smoothstep(Brick * 0.02, Brick * 0.10, D)) * Fade;
       float2 Dir = Edge.x < Edge.y ? float2(In.x < Len * 0.5 ? -1 : 1, 0) : float2(0, In.y < Brick * 0.5 ? -1 : 1);
       Bev = Dir * Round * (1 - J) * 0.75 + (float2(R2, R1) - 0.5) * 0.07;
-      Tone = 0.78 + 0.44 * R1;
+      Tone = lerp(1, 0.78 + 0.44 * R1, Mortar > 1 ? 1.7 : 1); // coarse bricks differ more
     }
 #endif
     float2 st = uv / Tile + Shift, sx = gx / Tile, sy = gy / Tile;
@@ -364,6 +364,7 @@ def surface(name, tex, color, rough, tile, texels=64, bump=1.0, big=2600, local=
                 Rough=g.num("Rough", rough), Tile=g.num("Tile", tile), Texels=g.num("Texels", texels), Wet=g.num("Wet", wet))
     if brick:
         pins["Brick"] = g.num("Brick", 0)
+        pins["Mortar"] = g.num("Mortar", 1)  # width of the joints; wide ones stay visible from afar
     if not metal:
         pins["Puddles"] = g.num("Puddles", puddles)
     out = list(SURFACE_OUT)
@@ -621,6 +622,28 @@ return C * Power * (0.5 + 0.65 * F) * (0.65 + 0.55 * Core);
     g.done()
 
 
+def tower():
+    # The giant on the horizon. It stands behind the fog of the engine, so it paints its own light and haze
+    g = Graph("M_PixelTower", shading_model=unreal.MaterialShadingModel.MSM_UNLIT)
+    g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
+float3 N = normalize(WN), D = -V;
+float Z = max(D.z, 0);
+float Side = saturate(dot(N, normalize(float3(0.35, 0.90, 0.25))));                 // the moon stands to the right, behind it
+float Edge = pow(1 - saturate(dot(N, V)), 3);
+float Tone = Noise.SampleLevel(NoiseSampler, float2(atan2(N.y, N.x) * 0.9, WP.z / 90000), 1).r;
+float Course = lerp(0.72, 1, step(0.22, frac(WP.z / 21000)));                       // storeys
+float3 C = Color.rgb * (0.45 + 1.1 * Tone) * lerp(0.35, 1.15, VC.r) * Course;
+C += Side * Side * float3(0.060, 0.009, 0.012) * (0.5 + Tone) * VC.r * (1 - 0.7 * Storm);
+C += Edge * float3(0.004, 0.006, 0.014);
+C += Spark.rgb * saturate(dot(N, V)) * (0.35 + 0.9 * Tone) * VC.r * smoothstep(-0.02, 0.10, Z) * 0.05;
+C += Flash * float3(0.30, 0.03, 0.03) * Side;
+float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.055, 0.088, 0.160), Storm); // the same haze as in M_PixelSky
+return lerp(C, Horizon, exp(-Z * 14) * 0.80);
+""", Noise=g.tex("T_Noise"), Color=g.vec("Color", 0.02, 0.024, 0.04), Spark=g.vec("Spark", 0, 0, 0), WP=g.world_pos(), WN=g.normal(), VC=g.vcol(),
+           V=g.node(unreal.MaterialExpressionCameraVectorWS), Storm=g.num("Storm", 0), Flash=g.num("Flash", 0))
+    g.done()
+
+
 def sky():
     g = Graph("M_PixelSky", usage=False, two_sided=True, shading_model=unreal.MaterialShadingModel.MSM_UNLIT, is_sky=True)
     # Clouds with real volume: a march through a slab of cumulus, with a second short march towards the moon at every
@@ -704,9 +727,14 @@ float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.055, 0.088, 0.160), 
 Glow = lerp(Horizon * Thick, Glow, exp(-Far * Far * 0.0042));    // distant clouds sink into the haze
 float3 Col = lerp(Back * Tr + Glow, Horizon, exp(-Z * 11) * 0.92);
 Col += Flash * float3(1.25, 0.10, 0.09) * 0.12;
+// The air glows behind the dark tower, so that it stands out black
+float3 Tw = normalize(Tower.xyz);
+float Ta = atan2(D.x * Tw.y - D.y * Tw.x, dot(D.xy, Tw.xy)), Tz = (Z - Tw.z) / 0.42;
+float Aura = exp(-Ta * Ta / 0.060 - Tz * Tz * (0.8 + Noise.SampleLevel(NoiseSampler, float2(Ta * 0.7, Z * 0.9 - T * 0.006), 0).r));
+Col += Aura * (float3(0.070, 0.082, 0.175) + Spark.rgb * 0.045) * (0.55 + 0.45 * Thick);
 Col = lerp(Col, float3(1.9, 0.045, 0.02) * Disc, MoonMask * (1 - 0.85 * Storm) * (1 - 0.6 * Flash));   // last, so that no blue haze turns it pink
 return Col * Bright;
-""", Noise=g.tex("T_Noise"), V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.time(), SunDir=g.vec("SunDir", 0.828, 0.386, 0.407),
+""", Noise=g.tex("T_Noise"), V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.time(), SunDir=g.vec("SunDir", 0.828, 0.386, 0.407), Tower=g.vec("Tower", 0.96, -0.1, 0.26), Spark=g.vec("Spark", 0, 0, 0),
            Storm=g.num("Storm", 0), Flash=g.num("Flash", 0), Bright=g.num("Bright", 1))
     g.done()
 
@@ -787,7 +815,7 @@ ALL = {
     "M_Bone": lambda: surface("M_Bone", "Rock", (0.46, 0.35, 0.22), 0.6, 240, texels=64, bump=0.9, wet=0.35, hell=((0.16, 0.055, 0.04), 0.0)),
     "M_Tooth": lambda: surface("M_Tooth", "Leather", (0.80, 0.66, 0.43), 0.2, 150, texels=48, bump=0.35, wet=0.7, hell=((0.34, 0.26, 0.18), 0.0)),
     "M_Dead": lambda: surface("M_Dead", "Leather", (1, 1, 1), 0.5, 110, texels=48, bump=0.8, wet=0.35, baked=False, hell=((0.24, 0.28, 0.38), 0.0)),
-    "M_Ground": ground, "M_Leaf": leaf, "M_PixelGrass": grass, "M_PixelWater": water, "M_PixelGlow": glow, "M_PixelSky": sky,
+    "M_Ground": ground, "M_Leaf": leaf, "M_PixelGrass": grass, "M_PixelWater": water, "M_PixelGlow": glow, "M_PixelTower": tower, "M_PixelSky": sky,
     "M_PixelPost": post}
 
 

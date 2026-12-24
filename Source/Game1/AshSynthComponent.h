@@ -14,7 +14,7 @@ public:
 	UAshSynthComponent(const FObjectInitializer& ObjectInitializer);
 
 	void Play(ash::ESfx Sfx, float Gain = 1.f) { Synth->Trigger(Sfx, Gain); }
-	void SetMood(float Intensity, float Wind) { Synth->Intensity = Intensity; Synth->Wind = Wind; }
+	void SetMix(float Music, float Effects, float Wind) { Synth->MusicGain = Music; Synth->FxGain = Effects; Synth->Wind = Wind; }
 
 protected:
 	virtual bool Init(int32& SampleRate) override;

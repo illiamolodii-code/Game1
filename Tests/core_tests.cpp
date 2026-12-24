@@ -1,6 +1,9 @@
+#include <chrono>
 // g++ -std=c++20 -O2 Tests/core_tests.cpp -o /tmp/ash_tests && /tmp/ash_tests
+#include "../Source/Game1/Core/AshArmsCore.h"
 #include "../Source/Game1/Core/AshChurchCore.h"
 #include "../Source/Game1/Core/AshSynthCore.h"
+#include "../Source/Game1/Core/AshTowerCore.h"
 #include "../Source/Game1/Core/AshWorldCore.h"
 #include <cstdio>
 #include <memory>
@@ -29,7 +32,7 @@ static void Chain(const char* Name, const std::vector<FBox3>& C)
 	std::printf("%-10s %zu platforms, hardest jump %.0f%% of budget\n", Name, C.size(), Worst * 100);
 }
 
-int main()
+int main(int Argc, char** Argv)
 {
 	std::printf("max gap: flat %.1f m, +1.5 m %.1f m\n", MaxGap(0), MaxGap(1.5f));
 	const FWorld W(1337);
@@ -125,6 +128,58 @@ int main()
 		}
 		std::printf("hell seed %u: steepest %.2f, lowest roof %.1f m\n", S, Steepest, Head);
 	}
+	{ // the wall around the world: no gaps, rooted in the ground, too high to jump, inside the terrain
+		std::vector<FBox3> Solid, Teeth;
+		W.Border(Solid, Teeth);
+		float Least = 1e9f, Highest = 0;
+		for (int Side = 0; Side < 4; ++Side)
+		{
+			for (float A = -WallHalf; A <= WallHalf; A += 1.f)
+			{
+				const V2 P = Side == 0 ? V2{WallHalf, A} : Side == 1 ? V2{-WallHalf, A} : Side == 2 ? V2{A, WallHalf} : V2{A, -WallHalf};
+				float Top = -1e9f, Foot = 1e9f;
+				for (const FBox3& B : Solid) { if (std::fabs(P.X - B.C.X) <= B.S.X * .5f + .01f && std::fabs(P.Y - B.C.Y) <= B.S.Y * .5f + .01f) { Top = std::max(Top, B.Top()); Foot = std::min(Foot, B.C.Z - B.S.Z * .5f); } }
+				const float H = W.Height(P.X, P.Y);
+				Least = std::min(Least, Top - H); Highest = std::max(Highest, Top - H);
+				CHECK(Foot < H - 5.f, "wall hangs in the air at %.0f %.0f", P.X, P.Y);
+			}
+		}
+		CHECK(Least > 20.f, "wall too low: %.1f", Least);
+		CHECK(WallHalf + 6.f < HalfExtent, "wall stands beyond the terrain");
+		std::printf("border: %zu pieces, %zu battlements, %.0f to %.0f m above the ground\n", Solid.size(), Teeth.size(), Least, Highest);
+	}
+	{ // the hero's arms: sound shapes at every curl, the left one is the mirror of the right one, a fist is shorter than an open hand
+		float Long[2] = {0, 0};
+		for (int C = 0; C < arms::NumCurls; ++C)
+		{
+			const arms::FArm R = arms::Arm(C / float(arms::NumCurls - 1), false), L = arms::Arm(C / float(arms::NumCurls - 1), true);
+			for (int K = 0; K < arms::NumPaints; ++K)
+			{
+				CHECK(!R.Mesh[K].I.empty() && R.Mesh[K].P.size() == L.Mesh[K].P.size(), "arm mesh");
+				for (size_t V = 0; V < R.Mesh[K].P.size(); ++V)
+				{
+					const V3 P = R.Mesh[K].P[V], Q = L.Mesh[K].P[V], N = R.Mesh[K].N[V];
+					CHECK(std::fabs(P.Y + Q.Y) < 1e-4f && std::fabs(Dot(N, N) - 1.f) < 0.01f && std::fabs(P.X) < 46.f, "arm vertex");
+					if (C == 0 || C == arms::NumCurls - 1) { Long[C != 0] = std::max(Long[C != 0], P.X); }
+				}
+			}
+		}
+		CHECK(Long[1] < Long[0] - 5.f, "fist");
+	}
+	{ // the dark tower: beyond the fog from anywhere, taller than the peaks to the eye, lightning never cuts through it
+		const FHellMesh T = tower::Body();
+		float Top = 0;
+		for (const V3& Q : T.P) { CHECK(std::isfinite(Q.X + Q.Y + Q.Z), "tower vertex"); Top = std::max(Top, Q.Z); }
+		CHECK(Dist(tower::P, {WallHalf, 0}) - 2600.f * tower::Scale > 8000.f && Dist(tower::P, {0, 0}) + 2600.f * tower::Scale < 19000.f, "tower distance");
+		const float D = Dist(tower::P, StartP), Up = std::atan2(Top * tower::Scale - 25.f, D) * 57.3f, Turn = std::atan2(tower::P.Y - StartP.Y, tower::P.X - StartP.X) * 57.3f;
+		float Peak = 0;
+		for (const FPeak& K : Peaks) { Peak = std::max(Peak, std::atan2(W.Height(K.P.X, K.P.Y) - 25.f, Dist(K.P, StartP)) * 57.3f); }
+		CHECK(Up > Peak && std::fabs(Turn - StartYaw) < 30.f, "tower not in sight from the start");
+		float Near = 1e9f, Far = 0;
+		for (int K = 0; K < tower::Runners; ++K) { const auto B = tower::Runner(K); for (int S = 0; S < 400; ++S) { for (int J = 0; J <= tower::Links; ++J) { const V3 Q = tower::OnRunner(B, K, static_cast<float>(J) / tower::Links, S * .07f, S); const float R = std::hypot(Q.X, Q.Y); Near = std::min(Near, R - tower::Radius(std::min(Q.Z, tower::Crown), std::atan2(Q.Y, Q.X))); Far = std::max(Far, R); } } }
+		CHECK(Near > -120.f && Far < 2600.f, "lightning %.0f from the wall, %.0f from the axis", Near, Far);
+		std::printf("tower: %zu triangles, %.0f degrees high, peaks %.0f, bearing %.0f; lightning %.0f..%.0f m\n", T.I.size() / 3, Up, Peak, Turn, Near, Far);
+	}
 	// roads walkable (character walks up to 50 deg), canyon has a walkable way out
 	for (const FRoad& R : Roads)
 	{
@@ -155,22 +210,49 @@ int main()
 	CHECK(Dist(StartP, Maw.P) > 17.f && Dist(StartP, Maw.P) < 24.f && Dist(NobleP, StartP) < 9.f && Dist(NobleP, Maw.P) > 12.f, "start is not at the maw");
 	CHECK(FWorld(1337).Nature().size() == Nat.size(), "not deterministic");
 
-	// soundtrack: finite, audible, not clipped, louder in a fight
+	// soundtrack: a whole loop is finite, never clipped, every 8-bar part is audible. "core_tests out.wav" saves it to listen to
 	auto S = std::make_unique<FSynth>();
 	S->Init(48000);
-	double Rms[2] = {};
-	std::FILE* F = std::fopen("ash_music.raw", "wb");
-	for (int P = 0; P < 2; ++P)
+	S->FxGain = 0.f; S->MusicGain = 0.7f;
+	const int Frames = static_cast<int>(FMusic::Seconds() * 48000);
+	std::vector<float> Buf(Frames * 2);
+	const auto T0 = std::chrono::steady_clock::now();
+	S->Render(Buf.data(), Frames);
+	const double Cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count() / FMusic::Seconds();
+	std::printf("music %.0f s, %.1f%% of one core\n", FMusic::Seconds(), 100 * Cost);
+	for (int P = 0; P < 8; ++P)
 	{
-		S->Intensity = static_cast<float>(P);
-		std::vector<float> Buf(48000 * 2 * 18);
-		for (int I = 0; I < 18 * 100; ++I) { if (I % 300 == 0) { S->Trigger(static_cast<ESfx>(I / 300 + P * 4)); } S->Render(&Buf[I * 960], 480); }
-		for (float V : Buf) { CHECK(std::isfinite(V) && std::fabs(V) <= 1.f, "bad sample"); Rms[P] += V * V / Buf.size(); }
-		std::fwrite(Buf.data(), 4, Buf.size(), F);
+		double Sq = 0, Dc = 0, Low = 0; float Peak = 0, Lp = 0;
+		const size_t N0 = Buf.size() / 8;
+		for (size_t I = P * N0; I < (P + 1) * N0; ++I)
+		{
+			const float V = Buf[I];
+			CHECK(std::isfinite(V) && std::fabs(V) <= 1.f, "bad sample");
+			Sq += V * V; Dc += V; Peak = std::max(Peak, std::fabs(V));
+			if (I % 2 == 0) { Lp += (V - Lp) * 0.026f; Low += 2 * Lp * Lp; } // below 200 Hz
+		}
+		const double Rms = std::sqrt(Sq / N0);
+		std::printf("  part %d: rms %.3f, peak %.2f, bass share %.0f%%\n", P, Rms, Peak, 100 * Low / Sq);
+		CHECK(Rms > 0.03 && Rms < 0.4 && std::fabs(Dc / N0) < 0.01, "music level");
 	}
-	std::fclose(F);
-	std::printf("music rms: calm %.3f, fight %.3f\n", std::sqrt(Rms[0]), std::sqrt(Rms[1]));
-	CHECK(Rms[0] > 0.0004 && Rms[1] > Rms[0], "music levels");
+	if (Argc > 1)
+	{
+		std::FILE* F = std::fopen(Argv[1], "wb");
+		const uint32_t Bytes = static_cast<uint32_t>(Buf.size() * 2);
+		const uint32_t Head[11] = {0x46464952u, 36 + Bytes, 0x45564157u, 0x20746d66u, 16, 0x00020001u, 48000, 192000, 0x00100004u, 0x61746164u, Bytes};
+		std::fwrite(Head, 4, 11, F);
+		for (float V : Buf) { const int16_t W16 = static_cast<int16_t>(V * 32767); std::fwrite(&W16, 2, 1, F); }
+		std::fclose(F);
+	}
+	S->MusicGain = 0.f; S->FxGain = 1.f;
+	std::vector<float> Fx(48000 * 2 * 4);
+	S->Render(Fx.data(), 48000 * 2);
+	double Quiet = 0, Loud = 0;
+	S->Trigger(ESfx::Thunder); S->Render(Fx.data(), 48000 * 2);
+	for (float V : Fx) { Loud += V * V; }
+	S->FxGain = 0.f; S->Render(Fx.data(), 48000 * 2);
+	for (float V : Fx) { Quiet += V * V; }
+	CHECK(Loud > 1 && Quiet < 1e-3, "effects switch");
 	std::printf(Fails ? "%d FAILED\n" : "ALL PASSED\n", Fails);
 	return Fails != 0;
 }

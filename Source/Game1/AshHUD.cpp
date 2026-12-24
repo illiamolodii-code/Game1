@@ -33,8 +33,8 @@ void AAshHUD::DrawHUD()
 	const FLinearColor Bone(0.85f, 0.78f, 0.6f);
 	auto Pt = [S](float P) { return FMath::Max(7, FMath::RoundToInt32(P * S)); };
 
-	const float Dot = 4.f * S;
-	const FLinearColor Aim = Hero->HitMark > 0.f ? FLinearColor(1.f, 0.35f, 0.1f) : Bone;
+	const float Dot = (Hero->bCanHook ? 6.f : 4.f) * S;
+	const FLinearColor Aim = Hero->HitMark > 0.f ? FLinearColor(1.f, 0.35f, 0.1f) : Hero->bCanHook ? FLinearColor(0.25f, 0.95f, 1.f) : Bone; // cold light: the hook would catch here
 	DrawRect(Aim, CX - Dot * 0.5f, H * 0.5f - Dot * 0.5f, Dot, Dot);
 
 	if (CVarHud.GetValueOnGameThread() != 0)

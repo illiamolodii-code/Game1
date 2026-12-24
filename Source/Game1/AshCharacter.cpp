@@ -3,6 +3,7 @@
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
 
+#include "AshArms.h"
 #include "AshCombat.h"
 #include "AshFigureMeshes.h"
 #include "AshUtil.h"
@@ -119,6 +120,10 @@ void AAshCharacter::BeginPlay()
 	if (!HasWeapons())
 	{
 		for (USceneComponent* Part : {Bow.Get(), Blade.Get(), static_cast<USceneComponent*>(SwordArm.Get())}) { Part->SetVisibility(false, true); }
+		Arms = NewObject<UAshArms>(this);
+		Arms->SetupAttachment(Camera);
+		Arms->RegisterComponent();
+		Arms->Build();
 	}
 
 	HandLight = NewObject<UPointLightComponent>(this);
@@ -157,6 +162,8 @@ void AAshCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindAction(TEXT("Shoot"), IE_Pressed, this, &AAshCharacter::ShootOn);
 	Input->BindAction(TEXT("Shoot"), IE_Released, this, &AAshCharacter::ShootOff);
 	Input->BindAction(TEXT("Dash"), IE_Pressed, this, &AAshCharacter::Dash);
+	Input->BindAction(TEXT("Hook"), IE_Pressed, this, &AAshCharacter::HookPressed);
+	Input->BindAction(TEXT("Hook"), IE_Released, this, &AAshCharacter::HookReleased);
 	Input->BindAction(TEXT("Zap"), IE_Pressed, this, &AAshCharacter::Zap);
 	Input->BindAction(TEXT("Fire"), IE_Pressed, this, &AAshCharacter::Fireball);
 	Input->BindAction(TEXT("Centre"), IE_Pressed, this, &AAshCharacter::GoToCentre);
@@ -237,9 +244,12 @@ void AAshCharacter::Tick(float DeltaSeconds)
 		if (DeadTime > 2.8f) { Respawn(); }
 		return;
 	}
-	for (float* Timer : {&GripWait, &ShootWait, &Coyote, &JumpWish}) { *Timer -= Dt; }
+	for (float* Timer : {&GripWait, &ShootWait, &Coyote, &JumpWish, &KickLock}) { *Timer -= Dt; }
 	if (DashTime <= 0.f) { Dashes = FMath::Min(static_cast<float>(MaxDashes), Dashes + Dt / DashRecharge); }
+	TickSafety(Dt);
 	TickMoveTest();
+	TickParkourTest(Dt);
+	TickHook(Dt);
 	SwordTime += Dt;
 	Mana = FMath::Min(100.f, Mana + 11.f * Dt);
 	if (State == EState::Free && !GetCharacterMovement()->IsFalling()) { Stamina = FMath::Min(MaxStamina, Stamina + 30.f * Dt); }
@@ -250,9 +260,33 @@ void AAshCharacter::Tick(float DeltaSeconds)
 	case EState::WallRun: TickWallRun(Dt); break;
 	case EState::Grip: TickGrip(Dt); break;
 	case EState::Mantle: TickMantle(Dt); break;
+	case EState::Hook: TickSwing(Dt); break;
 	}
 	if (bShoot && ShootWait <= 0.f && State != EState::Grip) { Shoot(); }
 	TickView(Dt);
+}
+
+// Whoever slips through a crack in the world is put back where they last stood, instead of falling for ever
+void AAshCharacter::TickSafety(float Dt)
+{
+	const AAshWorld* World = AAshWorld::Get(GetWorld());
+	if (!World) { return; }
+	SafeWait -= Dt;
+	const FVector Here = GetActorLocation();
+	if (World->IsLost(Here))
+	{
+		const FVector Back = SafeSpots[1].IsZero() ? World->GetSpawnTransform().GetLocation() : SafeSpots[1];
+		UE_LOG(LogTemp, Display, TEXT("[Ash] fell out of the world at %s m, put back"), *(Here / 100.0).ToCompactString());
+		TeleportTo(Back + FVector(0.0, 0.0, 20.0), GetActorRotation(), false, true);
+		Leave(FVector::ZeroVector);
+		SafeSpots[0] = SafeSpots[1]; // the newer spot may be the crack itself
+	}
+	else if (SafeWait <= 0.f && State == EState::Free && GetCharacterMovement()->IsMovingOnGround())
+	{
+		SafeSpots[1] = SafeSpots[0].IsZero() ? Here : SafeSpots[0];
+		SafeSpots[0] = Here;
+		SafeWait = 1.f;
+	}
 }
 
 void AAshCharacter::TickFree(float Dt)
@@ -274,6 +308,7 @@ void AAshCharacter::TickFree(float Dt)
 	{
 		Coyote = 0.12f;
 		if (JumpWish > 0.f) { JumpPressed(); return; } // pressed just before touching the ground
+		if (bSlideWish) { SlideOn(); }                // held since the air
 	}
 	if (SlideTime > 0.f)
 	{
@@ -284,11 +319,14 @@ void AAshCharacter::TickFree(float Dt)
 	{
 		Move->MaxWalkSpeed = Run;
 		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
-		AddMovementInput(Yaw.RotateVector(FVector::ForwardVector), InForward);
-		AddMovementInput(Yaw.RotateVector(FVector::RightVector), InRight);
+		const float Steer = bAir && KickLock > 0.f ? 0.12f : 1.f; // a kick off a wall must carry away from it first
+		AddMovementInput(Yaw.RotateVector(FVector::ForwardVector), InForward * Steer);
+		AddMovementInput(Yaw.RotateVector(FVector::RightVector), InRight * Steer);
 	}
 	if (bGrip && GripWait <= 0.f && Stamina > 5.f && TryGrip()) { return; }
+	if (!bAir && TryVault()) { return; }
 	if (bAir && InForward > 0.1f && Move->Velocity.Z < 350.0 && TryMantle()) { return; }
+	if (bAir && InForward > 0.1f && Move->Velocity.Z < 250.0 && TryLedge()) { return; }
 	if (bAir && InForward > 0.1f) { TryWallRun(); }
 }
 
@@ -296,7 +334,7 @@ void AAshCharacter::Landed(const FHitResult& Hit)
 {
 	Super::Landed(Hit);
 	AirJumps = MaxAirJumps;
-	bWallUsed = false;
+	LastWall = FVector::ZeroVector;
 	const float Fall = static_cast<float>(-GetCharacterMovement()->Velocity.Z);
 	Kick = FMath::Clamp((Fall - 700.f) / 300.f, 0.f, 6.f); // ordinary hops do not shake the view
 	// Long drops hurt, sliding out of the landing cancels it
@@ -313,7 +351,14 @@ void AAshCharacter::JumpPressed()
 	{
 		const FVector Out = Move->Velocity.GetSafeNormal2D() * Run * 0.95 + WallNormal * 750.0 + FVector(0.0, 0.0, JumpSpeed);
 		AirJumps = MaxAirJumps;
+		KickLock = 0.16f;
 		Leave(Out);
+	}
+	else if (State == EState::Hook)
+	{
+		const FVector V = Move->Velocity;
+		HookReleased();
+		Move->Velocity = FVector(V.X, V.Y, FMath::Max(V.Z, 0.0) + JumpSpeed * 0.75);
 	}
 	else if (State == EState::Grip)
 	{
@@ -328,6 +373,7 @@ void AAshCharacter::JumpPressed()
 		SlideOff();
 		Leap(JumpSpeed);
 	}
+	else if (WallKick()) {}
 	else if (AirJumps > 0)
 	{
 		--AirJumps;
@@ -335,6 +381,28 @@ void AAshCharacter::JumpPressed()
 	}
 	else { JumpWish = 0.14f; return; }
 	if (AAshWorld* W = Ash()) { W->Sfx(ash::ESfx::Jump); }
+}
+
+// In the air next to a wall: push off it with the feet. Two walls close together can be climbed this way
+bool AAshCharacter::WallKick()
+{
+	const FVector Here = GetActorLocation();
+	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+	FHitResult Hit, Best;
+	Best.Distance = 1000.f;
+	for (int32 I = 0; I < 8; ++I)
+	{
+		const FVector Dir = Yaw.RotateVector(FRotator(0.f, 45.f * I, 0.f).Vector());
+		if (Trace(Hit, Here, Here + Dir * 100.0) && FMath::Abs(Hit.ImpactNormal.Z) < 0.3 && Hit.Distance < Best.Distance && FVector::DotProduct(Hit.ImpactNormal, LastWall) < 0.7) { Best = Hit; }
+	}
+	if (Best.Distance > 999.f) { return false; }
+	const FVector N = Best.ImpactNormal.GetSafeNormal2D();
+	LastWall = N;
+	KickLock = 0.2f;
+	FVector V = GetCharacterMovement()->Velocity;
+	V -= N * FVector::DotProduct(V, N);
+	Leave(FVector(V.X, V.Y, 0.0) + N * 820.0 + FVector(0.0, 0.0, JumpSpeed));
+	return true;
 }
 
 void AAshCharacter::Leap(float Speed)
@@ -351,6 +419,7 @@ void AAshCharacter::Leap(float Speed)
 void AAshCharacter::SlideOn()
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
+	bSlideWish = State == EState::Free && Move->IsFalling();
 	if (State != EState::Free || Move->IsFalling() || Move->Velocity.Size2D() < 500.0) { return; }
 	SlideTime = 1.1f;
 	Crouch();
@@ -361,6 +430,7 @@ void AAshCharacter::SlideOn()
 
 void AAshCharacter::SlideOff()
 {
+	bSlideWish = false;
 	if (SlideTime <= 0.f && !bIsCrouched) { return; }
 	SlideTime = 0.f;
 	UnCrouch();
@@ -397,6 +467,7 @@ void AAshCharacter::Leave(const FVector& NewVelocity)
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->MaxWalkSpeed = Run;
 	Move->GravityScale = GravityScale;
+	Move->BrakingDecelerationFalling = 700.f;
 	Move->SetMovementMode(MOVE_Falling);
 	Move->Velocity = NewVelocity;
 }
@@ -404,16 +475,16 @@ void AAshCharacter::Leave(const FVector& NewVelocity)
 bool AAshCharacter::TryWallRun()
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
-	if (bWallUsed || Move->Velocity.Size2D() < 550.0 || Move->Velocity.Z > 500.0) { return false; }
+	if (KickLock > 0.f || Move->Velocity.Size2D() < 550.0 || Move->Velocity.Z > 500.0) { return false; }
 	const FVector Side = FRotator(0.f, GetControlRotation().Yaw, 0.f).RotateVector(FVector::RightVector);
 	for (const double S : {1.0, -1.0})
 	{
 		FHitResult Hit;
-		if (Trace(Hit, GetActorLocation(), GetActorLocation() + Side * S * 95.0) && FMath::Abs(Hit.ImpactNormal.Z) < 0.25)
+		if (Trace(Hit, GetActorLocation(), GetActorLocation() + Side * S * 125.0) && FMath::Abs(Hit.ImpactNormal.Z) < 0.25 && FVector::DotProduct(Hit.ImpactNormal, LastWall) < 0.7)
 		{
 			WallNormal = Hit.ImpactNormal;
 			WallTime = 0.f;
-			bWallUsed = true;
+			LastWall = WallNormal;
 			State = EState::WallRun;
 			Move->Velocity.Z = FMath::Max(Move->Velocity.Z, 160.0);
 			return true;
@@ -427,14 +498,14 @@ void AAshCharacter::TickWallRun(float Dt)
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	WallTime += Dt;
 	FHitResult Hit;
-	const bool bWall = Trace(Hit, GetActorLocation(), GetActorLocation() - WallNormal * 130.0) && FMath::Abs(Hit.ImpactNormal.Z) < 0.35;
-	if (!Move->IsFalling() || !bWall || InForward < 0.1f || WallTime > 1.7f)
+	const bool bWall = Trace(Hit, GetActorLocation(), GetActorLocation() - WallNormal * 150.0) && FMath::Abs(Hit.ImpactNormal.Z) < 0.35;
+	if (!Move->IsFalling() || !bWall || InForward < 0.1f || WallTime > 2.0f)
 	{
 		State = EState::Free;
 		Move->GravityScale = GravityScale;
 		return;
 	}
-	WallNormal = Hit.ImpactNormal;
+	WallNormal = LastWall = Hit.ImpactNormal;
 	FVector Along = FVector::CrossProduct(WallNormal, FVector::UpVector);
 	if (FVector::DotProduct(Along, GetActorForwardVector()) < 0.0) { Along *= -1.0; }
 	Move->GravityScale = GravityScale * (0.06f + 0.3f * WallTime); // the longer, the heavier
@@ -459,7 +530,7 @@ bool AAshCharacter::TryGrip()
 	HoldNormal = T.InverseTransformVectorNoScale(Hit.ImpactNormal);
 	State = EState::Grip;
 	AirJumps = MaxAirJumps;
-	bWallUsed = false;
+	LastWall = FVector::ZeroVector;
 	GetCharacterMovement()->GravityScale = GravityScale;
 	GetCharacterMovement()->SetMovementMode(MOVE_Flying);
 	GetCharacterMovement()->Velocity = FVector::ZeroVector;
@@ -483,6 +554,7 @@ void AAshCharacter::TickGrip(float Dt)
 	FVector Step = Up * InForward + Right * InRight;
 	const bool bMoving = Step.SizeSquared() > 0.01;
 	Stamina -= (bMoving ? 8.f : 3.5f) * Dt;
+	if (bMoving) { ClimbClock += Dt * 9.f; }
 
 	if (bMoving)
 	{
@@ -510,9 +582,7 @@ void AAshCharacter::TickGrip(float Dt)
 
 bool AAshCharacter::TryMantle()
 {
-	const FVector Here = GetActorLocation();
-	const float HalfHeight = 92.f; // full height even when sliding
-	const FVector Feet = Here - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 	FVector Fwd = FRotator(0.f, GetControlRotation().Yaw, 0.f).Vector();
 	if (State == EState::Grip && Hold.IsValid())
 	{
@@ -524,16 +594,63 @@ bool AAshCharacter::TryMantle()
 	if (!bWall && State != EState::Grip) { return false; }
 
 	const FVector Reach = Feet + Fwd * 95.0 + FVector(0.0, 0.0, ash::move::Mantle * 100.0 + 40.0);
-	if (!Trace(Top, Reach, Reach - FVector(0.0, 0.0, ash::move::Mantle * 100.0)) || Top.ImpactNormal.Z < 0.64 || !Top.GetComponent()) { return false; }
-	const FVector Target = Top.ImpactPoint + FVector(0.0, 0.0, HalfHeight + 4.0);
+	if (!Trace(Top, Reach, Reach - FVector(0.0, 0.0, ash::move::Mantle * 100.0))) { return false; }
+	FVector Edge = bWall ? Wall.ImpactPoint : Top.ImpactPoint - Fwd * 30.0;
+	Edge.Z = Top.ImpactPoint.Z;
+	return Haul(Top, Edge, Fwd, 0.24f, false);
+}
+
+// An edge that is just out of reach of a mantle: the hands catch it and pull the body up
+bool AAshCharacter::TryLedge()
+{
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	const FVector Fwd = FRotator(0.f, GetControlRotation().Yaw, 0.f).Vector();
+	FHitResult Wall, Top;
+	const FVector Chest = Feet + FVector(0.0, 0.0, 185.0);
+	if (!Trace(Wall, Chest, Chest + Fwd * 110.0) || Wall.ImpactNormal.Z > 0.5 || FVector::DotProduct(Wall.ImpactNormal, Fwd) > -0.4) { return false; }
+	const FVector In = -Wall.ImpactNormal.GetSafeNormal2D();
+	const FVector Reach = FVector(Wall.ImpactPoint.X, Wall.ImpactPoint.Y, Feet.Z + 315.0) + In * 40.0;
+	if (!Trace(Top, Reach, Reach - FVector(0.0, 0.0, 130.0))) { return false; }
+	return Haul(Top, FVector(Wall.ImpactPoint.X, Wall.ImpactPoint.Y, Top.ImpactPoint.Z), In, 0.5f, false);
+}
+
+// A low obstacle in the way of a runner: one hand on it and over, at full speed
+bool AAshCharacter::TryVault()
+{
+	const FVector V = GetVelocity();
+	const double Speed = V.Size2D();
+	const FVector Dir = V.GetSafeNormal2D();
+	const FVector Wish = FRotator(0.f, GetControlRotation().Yaw, 0.f).RotateVector(FVector(InForward, InRight, 0.f)).GetSafeNormal();
+	if (Speed < 550.0 || FVector::DotProduct(Dir, Wish) < 0.6) { return false; }
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	FHitResult Wall, Top;
+	const FVector Knee = Feet + FVector(0.0, 0.0, 60.0);
+	if (!Trace(Wall, Knee, Knee + Dir * (60.0 + Speed * 0.075)) || Wall.ImpactNormal.Z > 0.4 || FVector::DotProduct(Wall.ImpactNormal, Dir) > -0.5) { return false; }
+	const FVector Above = FVector(Wall.ImpactPoint.X, Wall.ImpactPoint.Y, Feet.Z + 175.0) + Dir * 22.0;
+	if (!Trace(Top, Above, Above - FVector(0.0, 0.0, 120.0)) || Top.ImpactPoint.Z - Feet.Z > 145.0) { return false; }
+	ExitSpeed = FMath::Max(Speed, static_cast<double>(Run));
+	const float Long = FMath::Clamp(static_cast<float>((FVector::Dist2D(GetActorLocation(), Wall.ImpactPoint) + 45.0) / ExitSpeed), 0.13f, 0.24f);
+	return Haul(Top, FVector(Wall.ImpactPoint.X, Wall.ImpactPoint.Y, Top.ImpactPoint.Z), Dir, Long, true);
+}
+
+/** Moves the body onto the place that was found, if there is room for it. */
+bool AAshCharacter::Haul(const FHitResult& Top, const FVector& Edge, const FVector& Dir, float Long, bool bInVault)
+{
+	if (Top.bStartPenetrating || Top.ImpactNormal.Z < 0.64 || !Top.GetComponent()) { return false; }
+	const FVector Target = Top.ImpactPoint + FVector(0.0, 0.0, 92.0 + 4.0); // full height even when sliding
 	FCollisionQueryParams Params(FName(TEXT("Mantle")), false, this);
 	if (GetWorld()->OverlapBlockingTestByChannel(Target + FVector(0.0, 0.0, 10.0), FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(32.f, 82.f), Params)) { return false; }
 
 	SlideOff();
+	if (!bInVault) { ExitSpeed = 450.f; }
+	bVault = bInVault;
+	MantleLong = Long;
+	MantleDir = Dir;
 	Hold = Top.GetComponent();
 	const FTransform T = Hold->GetComponentTransform();
 	HoldPoint = T.InverseTransformPosition(Target);
-	MantleFrom = T.InverseTransformPosition(Here);
+	MantleFrom = T.InverseTransformPosition(GetActorLocation());
+	EdgePoint = T.InverseTransformPosition(Edge);
 	MantleTime = 0.f;
 	State = EState::Mantle;
 	GetCharacterMovement()->GravityScale = GravityScale;
@@ -544,24 +661,24 @@ bool AAshCharacter::TryMantle()
 void AAshCharacter::TickMantle(float Dt)
 {
 	if (!Hold.IsValid()) { Leave(FVector::ZeroVector); return; }
-	MantleTime += Dt / 0.24f;
+	MantleTime += Dt / MantleLong;
 	const FTransform T = Hold->GetComponentTransform();
 	const FVector A = T.TransformPosition(MantleFrom), B = T.TransformPosition(HoldPoint);
 	const float K = FMath::Clamp(MantleTime, 0.f, 1.f);
-	FVector P = FMath::Lerp(A, B, static_cast<double>(K * K));       // up first, forward last
-	P.Z = FMath::Lerp(A.Z, B.Z, static_cast<double>(FMath::Sin(K * UE_HALF_PI)));
+	FVector P = FMath::Lerp(A, B, static_cast<double>(bVault ? K : K * K));       // up first, forward last; a vault never slows down
+	P.Z = FMath::Lerp(A.Z, B.Z, static_cast<double>(FMath::Sin(FMath::Min(1.f, bVault ? K * 1.5f : K) * UE_HALF_PI)));
 	GetCharacterMovement()->Velocity = FVector::ZeroVector;
 	SetActorLocation(P, false, nullptr, ETeleportType::TeleportPhysics);
 	if (MantleTime >= 1.f)
 	{
 		AirJumps = MaxAirJumps;
-		bWallUsed = false;
-		Leave((B - A).GetSafeNormal2D() * 450.0);
+		LastWall = FVector::ZeroVector;
+		Leave((bVault ? MantleDir : (B - A).GetSafeNormal2D()) * ExitSpeed);
 	}
 }
 
 // ------------------------------------------------------------------------------------------- combat
-FVector AAshCharacter::Muzzle() const { return Camera->GetComponentLocation() + Camera->GetForwardVector() * 70.0 - Camera->GetRightVector() * 18.0 - Camera->GetUpVector() * 14.0; }
+FVector AAshCharacter::Muzzle() const { return Camera->GetComponentLocation() + Camera->GetForwardVector() * 70.0 + Camera->GetRightVector() * (Arms ? 15.0 : -18.0) - Camera->GetUpVector() * 14.0; }
 
 bool AAshCharacter::HasWeapons() { return CVarWeapons.GetValueOnGameThread() != 0; }
 
@@ -587,6 +704,7 @@ void AAshCharacter::Zap()
 {
 	if (IsDead() || Mana < 24.f || State == EState::Mantle) { return; }
 	Mana -= 24.f;
+	CastTime = 0.32f;
 	Kick = 4.f;
 	LightKick = 900.f; // the hand rune flares and lights up everything near the caster
 	const FVector Eye = Camera->GetComponentLocation(), Far = Eye + Camera->GetForwardVector() * 9000.0;
@@ -614,6 +732,7 @@ void AAshCharacter::Fireball()
 {
 	if (IsDead() || Mana < 34.f || State == EState::Mantle) { return; }
 	Mana -= 34.f;
+	CastTime = 0.32f;
 	Kick = 3.f;
 	LightKick = 400.f;
 	AAshProjectile::Launch(this, EAshShot::Fireball, Muzzle(), (Camera->GetForwardVector() + FVector(0.0, 0.0, 0.06)).GetSafeNormal() * 4200.0);
@@ -649,6 +768,7 @@ void AAshCharacter::Hurt(float Damage, const FVector& Push)
 	{
 		DeadTime = 0.f;
 		Leave(FVector::ZeroVector);
+		HookStep = EHook::Off;
 		GetCharacterMovement()->DisableMovement();
 		if (W) { W->Say(TEXT("ТЕМРЯВА ЗАБРАЛА ТЕБЕ"), 2.8f); }
 	}
@@ -684,6 +804,7 @@ void AAshCharacter::Respawn()
 	Stamina = MaxStamina;
 	Mana = 100.f;
 	bShoot = false;
+	HookStep = EHook::Off;
 	SlideOff();
 	TeleportTo(Checkpoint, GetActorRotation(), false, true);
 	Leave(FVector::ZeroVector);
@@ -696,6 +817,7 @@ void AAshCharacter::TickView(float Dt)
 	float WantRoll = 0.f;
 	if (State == EState::WallRun) { WantRoll = FVector::DotProduct(WallNormal, GetActorRightVector()) > 0.0 ? 13.f : -13.f; }
 	else if (SlideTime > 0.f) { WantRoll = -5.f; }
+	else if (State == EState::Mantle) { WantRoll = bVault ? 7.f : 0.f; }
 	else { WantRoll = InRight * (DashTime > 0.f ? 5.f : 1.8f); }
 	if (IsDead()) { WantRoll = 55.f; }
 	Roll = FMath::FInterpTo(Roll, WantRoll, Dt, 8.f);
@@ -725,6 +847,7 @@ void AAshCharacter::TickView(float Dt)
 	Blade->SetRelativeRotation(FRotator(-34.f - 58.f * Arc, -6.f + 6.f * Arc, 8.f - 42.f * Arc));
 	const FVector Hand = Blade->GetRelativeTransform().TransformPosition(ArmWrist);
 	SwordArm->SetRelativeLocationAndRotation(Hand, (ArmElbow - Hand).Rotation());
+	TickArms(Dt, Sway);
 
 	LightKick = FMath::FInterpTo(LightKick, 0.f, Dt, 7.f);
 	const float Flare = FMath::Clamp((LightKick - 30.f) / 60.f, 0.f, 1.f);

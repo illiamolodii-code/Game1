@@ -5,11 +5,13 @@
 #include "AshCharacter.generated.h"
 
 class AAshWorld;
+class UAshArms;
 class UCameraComponent;
 class UPointLightComponent;
 class UStaticMeshComponent;
 
-/** First-person warrior: always running, triple jump, one dash that recharges, slide, wall run, ledge grab and free climbing on anything. */
+/** First-person warrior: always running, triple jump, one dash that recharges, slide, vault, wall run, wall jump,
+    ledge grab, a chain with a hook, and free climbing on anything. The hook, the hands and the test ground are in AshParkour.cpp. */
 UCLASS()
 class GAME1_API AAshCharacter : public ACharacter
 {
@@ -38,10 +40,12 @@ public:
 	/** Full dashes plus the part of the next one that has recharged. */
 	float Dashes = MaxDashes;
 	float Health = 100.f, Stamina = 100.f, Mana = 100.f, MaxStamina = 100.f;
+	bool bCanHook = false; // something in reach of the hook is under the aiming dot
 	float HurtFlash = 0.f, DeadTime = 0.f, HitMark = 0.f;
 
 private:
-	enum class EState : uint8 { Free, WallRun, Grip, Mantle };
+	enum class EState : uint8 { Free, WallRun, Grip, Mantle, Hook };
+	enum class EHook : uint8 { Off, Out, Held, Back };
 
 	void OnForward(float V) { InForward = V; }
 	void OnRight(float V) { InRight = V; }
@@ -73,6 +77,17 @@ private:
 	bool TryWallRun();
 	bool TryGrip();
 	bool TryMantle();
+	bool TryLedge();
+	bool TryVault();
+	bool Haul(const FHitResult& Top, const FVector& Edge, const FVector& Dir, float Long, bool bInVault);
+	bool WallKick();
+	bool FindHook(FHitResult& Out) const;
+	void HookPressed();
+	void HookReleased();
+	void TickHook(float Dt);
+	void TickSwing(float Dt);
+	void TickArms(float Dt, float Sway);
+	void TickParkourTest(float Dt);
 	void Leave(const FVector& NewVelocity);
 	void TickView(float Dt);
 	void Respawn();
@@ -84,6 +99,17 @@ private:
 	UPROPERTY() TObjectPtr<USceneComponent> Bow;
 	UPROPERTY() TObjectPtr<USceneComponent> Blade;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> SwordArm;
+	UPROPERTY() TObjectPtr<UAshArms> Arms; // empty while the weapons are in use, they bring their own hands
+
+	EHook HookStep = EHook::Off;
+	TWeakObjectPtr<UPrimitiveComponent> HookOn;
+	FVector HookLocal = FVector::ZeroVector, HookGoal = FVector::ZeroVector, HookTip = FVector::ZeroVector;
+	double RopeLong = 0.0;
+	float HookBlocked = 0.f;
+	bool bHookHit = false, bVault = false, bSlideWish = false;
+	FVector LastWall = FVector::ZeroVector; // the wall used last, zero after landing: never the same one twice in a row
+	FVector EdgePoint = FVector::ZeroVector, MantleDir = FVector::ForwardVector;
+	float MantleLong = 0.24f, ExitSpeed = 450.f, KickLock = 0.f, CastTime = 0.f, ClimbClock = 0.f;
 
 	// Grip and mantle targets live in the space of the thing being held, so they follow anything that moves
 	TWeakObjectPtr<UPrimitiveComponent> Hold;
@@ -96,5 +122,8 @@ private:
 	FVector DashDir = FVector::ZeroVector;
 	float ShootWait = 0.f, SwordTime = 9.f, Kick = 0.f, Roll = 0.f, Bob = 0.f, ShakeAmount = 0.f, LightKick = 0.f;
 	int32 AirJumps = MaxAirJumps;
-	bool bGrip = false, bShoot = false, bWallUsed = false;
+	FVector SafeSpots[2] = {FVector::ZeroVector, FVector::ZeroVector}; // where the player stood lately, the older one last
+	float SafeWait = 0.f;
+	void TickSafety(float Dt);
+	bool bGrip = false, bShoot = false;
 };
