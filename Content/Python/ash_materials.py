@@ -16,7 +16,7 @@ import os
 
 import unreal
 
-VERSION = "37"
+VERSION = "39"
 ROOT = "/Game/Ash"
 ART = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Art", "Textures")
 MEL = unreal.MaterialEditingLibrary
@@ -677,8 +677,8 @@ float Far = 0;
       float Powder = 1 - 0.6 * exp(-Dn * 2.6);
       float3 Moonlit = float3(0.300, 0.400, 0.600) * Phase * (1 - 0.5 * pow(Near, 5)) + (pow(Near, 5) * 0.60 + pow(Near, 24) * 2.0) * float3(1.0, 0.085, 0.070);  // red around the moon
       float3 Body = lerp(float3(0.008, 0.013, 0.032), float3(0.042, 0.062, 0.120), K);
-      float3 Li = Body + Moonlit * Lit * Powder * lerp(1, 0.18, Storm);
-      Li *= lerp(1, float3(0.50, 0.52, 0.58), Storm);
+      float3 Li = Body + Moonlit * Lit * Powder * lerp(1, 0.42, Storm);
+      Li *= lerp(1, float3(0.72, 0.74, 0.80), Storm);
       Li += Flash * float3(1.25, 0.10, 0.09) * (0.25 + 1.6 * Dn * (1 - K)) * 1.3;   // lit from inside
       float A = 1 - exp(-Dn * Ds * 5.5);
       Glow += Tr * A * Li;
@@ -698,7 +698,7 @@ float3 Back = lerp(float3(0.050, 0.088, 0.175), float3(0.011, 0.021, 0.056), sat
 Back += smoothstep(0.5, 0.75, High) * (float3(0.020, 0.032, 0.060) + Sun * float3(0.16, 0.012, 0.014)) + Star * float3(0.55, 0.68, 0.95);
 Back += (Sun * float3(0.060, 0.030, 0.070) + Halo * float3(0.42, 0.025, 0.030)) * (1 - 0.7 * Storm);
 float MoonMask = Front * step(Mr, 1) * (1 - Thick * 0.5);
-float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.018, 0.028, 0.052), Storm);
+float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.055, 0.088, 0.160), Storm);
 Glow = lerp(Horizon * Thick, Glow, exp(-Far * Far * 0.0042));    // distant clouds sink into the haze
 float3 Col = lerp(Back * Tr + Glow, Horizon, exp(-Z * 11) * 0.92);
 Col += Flash * float3(1.25, 0.10, 0.09) * 0.12;
@@ -718,6 +718,9 @@ def post():
     # Moonlit grade: blue shadows, pale silver light. Saturated warm light (fire, eyes) keeps its colour
     g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
 float3 C = saturate(Scene.rgb);
+// Eyes that got used to the night: dark things on the ground come forward, lights and the sky stay as they are
+float Lum = max(dot(C, float3(0.3, 0.59, 0.11)), 0.004);
+C *= lerp(1, min(pow(Lum, -0.30), 3.2), saturate(Lift * (Depth.r < 1000000 ? 1 : 0.25)) * (1 - smoothstep(0.35, 0.8, Lum)));
 const float B[16] = {0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5};
 uint2 Px = (uint2)Parameters.SvPosition.xy & 3;
 float Dot = (B[Px.y * 4 + Px.x] + 0.5) / 16;
@@ -739,7 +742,7 @@ for (int i = 0; i < 8; i++) {
 float Veil = 1 - exp(-Thick * Seg * Mist / 2000);
 float3 Haze = float3(0.25, 0.33, 0.47) + pow(saturate(dot(V, float3(0.828, 0.386, 0.407))), 8) * float3(0.16, 0.0, 0.0) + Flash * float3(0.5, 0.03, 0.03);
 Haze = lerp(Haze, HellHaze, Hell);
-C = lerp(C, Haze, Veil * 0.8);
+C = lerp(C, Haze, Veil * 0.62);
 float L = dot(C, float3(0.3, 0.59, 0.11));
 float Warm = saturate((C.r - C.b) * 4 - 0.35);
 float3 G = lerp(L, C, lerp(0.72, 1.1, Warm)) * lerp(lerp(lerp(float3(0.74, 0.94, 1.36), float3(1.25, 0.86, 0.80), Hell), float3(0.95, 1.0, 1.08), smoothstep(0.02, 0.7, L)), 1, Warm);
@@ -766,7 +769,7 @@ return saturate(floor(C * Levels + 0.5 + D * Dither) / Levels);
 """, Scene=(scene, "Color"), Depth=(depth, "Color"), Noise=g.tex("T_Noise"), T=g.time(),
            Cam=g.node(unreal.MaterialExpressionTruncateLWC, g.node(unreal.MaterialExpressionCameraPositionWS)),
            Fall=g.vec("Fall", 0, 0, 1), Drop=g.num("Drop", 0),
-           Rain=g.num("Rain", 0), Mist=g.num("Mist", 0), Hell=g.num("Hell", 0), HellHaze=g.vec("HellHaze", 0.28, 0.04, 0.03), Floor=g.num("Floor", 0), Flash=g.num("Flash", 0), Grade=g.num("Grade", 1), Levels=g.num("Levels", 28), Dither=g.num("Dither", 0.85))
+           Rain=g.num("Rain", 0), Mist=g.num("Mist", 0), Lift=g.num("Lift", 0.6), Hell=g.num("Hell", 0), HellHaze=g.vec("HellHaze", 0.28, 0.04, 0.03), Floor=g.num("Floor", 0), Flash=g.num("Flash", 0), Grade=g.num("Grade", 1), Levels=g.num("Levels", 28), Dither=g.num("Dither", 0.85))
     g.done()
 
 

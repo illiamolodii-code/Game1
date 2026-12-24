@@ -43,6 +43,8 @@ static const struct { int32 Lines; const TCHAR* Commands; } AshModes[] = {
 	{240, TEXT("sg.GlobalIlluminationQuality 2;sg.ReflectionQuality 2;sg.ShadowQuality 2")},
 	{360, TEXT("sg.GlobalIlluminationQuality 3;sg.ReflectionQuality 3;sg.ShadowQuality 3")}};
 static TAutoConsoleVariable<float> CVarBlur(TEXT("ash.MotionBlur"), 0.35f, TEXT("Motion blur, 0 = none, 1 = a full frame"));
+static TAutoConsoleVariable<float> CVarLift(TEXT("ash.Brightness"), 0.6f, TEXT("How well the eyes see in the dark: 0 = black shadows, 1 = bright night"));
+static TAutoConsoleVariable<float> CVarStorm(TEXT("ash.Storm"), -1.f, TEXT("0..1 = hold the storm at this strength, -1 = weather by itself"));
 static const TCHAR* const AshPixels = TEXT("r.AntiAliasingMethod 0;r.Upscale.Quality 0;");
 
 namespace
@@ -193,7 +195,7 @@ void AAshWorld::BuildLook()
 	S.bOverride_BloomIntensity = true;
 	S.BloomIntensity = 0.8f;
 	S.bOverride_VignetteIntensity = true;
-	S.VignetteIntensity = 0.55f;
+	S.VignetteIntensity = 0.35f;
 	S.bOverride_MotionBlurAmount = true;
 	S.MotionBlurAmount = CVarBlur.GetValueOnGameThread(); // drawn before the pixel screen, so the blur is made of pixels too
 	S.bOverride_MotionBlurMax = true;
@@ -524,7 +526,8 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	const FVector Eye = Hero->GetActorLocation();
 	// Weather fronts roll over by themselves
 	const float Front = FMath::Clamp(FMath::Sin(Clock * 0.021f - 0.9f) * 1.6f, 0.f, 1.f);
-	Storm = FMath::FInterpConstantTo(Storm, Front, Dt, 0.05f);
+	const float Held = CVarStorm.GetValueOnGameThread();
+	Storm = Held >= 0.f ? FMath::Min(Held, 1.f) : FMath::FInterpConstantTo(Storm, Front, Dt, 0.05f);
 
 	const float Below = Hell->GetDepth(), Open = 1.f - Below; // moon, rain and lightning do not reach hell
 	NextStrike -= Dt * Storm * Open;
@@ -543,18 +546,18 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	F *= Open;
 	Flash->SetIntensity(F * LightningLux);
 	Sun->SetIntensity(FMath::Lerp(SunLux, StormSunLux, Storm) * Open);
-	Sky->SetIntensity(FMath::Lerp(1.9f, 0.12f, Below));
+	Sky->SetIntensity(FMath::Lerp(2.4f, 0.12f, Below));
 	Sky->SetLightColor(FMath::Lerp(FLinearColor::White, FLinearColor(1.f, 0.25f, 0.18f), Below));
 	Post->Settings.MotionBlurAmount = CVarBlur.GetValueOnGameThread();
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
 	const FVector HellEye = Hero ? Hero->GetActorLocation() : FVector::ZeroVector;
-	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.013f, 0.021f, 0.042f), Storm);
+	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.022f, 0.037f, 0.072f), Storm);
 	Fog->SetFogInscatteringColor(FMath::Lerp(Haze + FLinearColor(0.17f, 0.020f, 0.022f) * F, Hell->AirColor(HellEye), Below));
-	Fog->SetFogDensity(FMath::Lerp(FMath::Lerp(0.016f, 0.032f, Storm), 0.045f, Below));
+	Fog->SetFogDensity(FMath::Lerp(FMath::Lerp(0.013f, 0.015f, Storm), 0.045f, Below));
 
 	// It always rains a little, storms bring a downpour
-	const float Rain = CVarWeather.GetValueOnGameThread() * FMath::Lerp(0.4f, 1.f, Storm) * Open;
+	const float Rain = CVarWeather.GetValueOnGameThread() * FMath::Lerp(0.4f, 0.7f, Storm) * Open;
 	for (UMaterialInstanceDynamic* Mat : {TerrainMat.Get(), WaterMat.Get()})
 	{
 		Mat->SetScalarParameterValue(TEXT("Moon"), 1.f - 0.75f * Storm);
@@ -577,7 +580,8 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 		PostMat->SetScalarParameterValue(TEXT("Rain"), Below > 0.5f ? 0.16f * Below : Rain);
 		PostMat->SetScalarParameterValue(TEXT("Hell"), Below);
 		PostMat->SetVectorParameterValue(TEXT("HellHaze"), Hell->AirColor(HellEye) * 5.5f);
-		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * FMath::Lerp(1.f, 1.5f, Storm));
+		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * FMath::Lerp(1.f, 1.15f, Storm));
+		PostMat->SetScalarParameterValue(TEXT("Lift"), CVarLift.GetValueOnGameThread() * FMath::Lerp(1.f, 1.4f, Storm));
 		PostMat->SetScalarParameterValue(TEXT("Floor"), MistFloor);
 		PostMat->SetScalarParameterValue(TEXT("Flash"), F);
 	}

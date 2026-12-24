@@ -62,7 +62,7 @@ public:
 	/** Overall brightness in stops. */
 	UPROPERTY(EditAnywhere, Category = "Ash|Look") float Exposure = 0.f;
 	UPROPERTY(EditAnywhere, Category = "Ash|Light") float SunLux = 2.6f;
-	UPROPERTY(EditAnywhere, Category = "Ash|Light") float StormSunLux = 0.95f;
+	UPROPERTY(EditAnywhere, Category = "Ash|Light") float StormSunLux = 2.0f;
 	UPROPERTY(EditAnywhere, Category = "Ash|Light") float LightningLux = 18.f;
 	/** 0 = matte world, 1 = soaked stone and mirror puddles. Storms push it to 1. */
 	UPROPERTY(EditAnywhere, Category = "Ash|Light") float BaseWetness = 0.45f;
