@@ -88,6 +88,7 @@ private:
 	void TickSwing(float Dt);
 	void TickArms(float Dt, float Sway);
 	void TickParkourTest(float Dt);
+	void TickBridgeTest(float Dt);
 	void Leave(const FVector& NewVelocity);
 	void TickView(float Dt);
 	void Respawn();

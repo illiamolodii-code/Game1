@@ -146,8 +146,10 @@ inline constexpr float LakeR = 140.f, WaterZ = 6.f, WadeDepth = 0.9f;
 
 // Canyon crossed by the broken bridge on the straight line Sanctuary -> Citadel.
 inline constexpr V2 CanyonA{-488, -40}, CanyonB{-132, -420};
-inline constexpr float CanyonHalf = 22.f, CanyonDepth = 34.f;
-inline constexpr V2 BridgeA{-385, -300}, BridgeB{-235, -160};
+inline constexpr float CanyonHalf = 32.f, CanyonSlope = 10.f;     // half width at the top; the walls take up this much of it
+inline constexpr float CanyonFloor = -28.f, CanyonRiver = -26.9f; // the river bed and the blood in it
+inline float RiverBend(float X) { return 4.f * std::sin(X / 21.f); } // X: metres along the canyon from its middle
+inline constexpr V2 BridgeA{-343.6f, -261.4f}, BridgeB{-276.4f, -198.6f};
 
 struct FRoad { V2 A, B; };
 inline constexpr FRoad Roads[] = {
@@ -158,8 +160,10 @@ inline constexpr FRoad Roads[] = {
 
 struct FLeap { float Gap; float Len; float Dz; };
 // Broken bridge, piece by piece: gap before it, its length, height change. Edit freely; the test checks it.
-inline constexpr FLeap Bridge[] = {{0, 26, 0}, {4, 12, 0}, {5.5f, 8, 0.6f}, {5, 9, -0.8f}, {6.5f, 6, 0.4f},
-	{5, 7, 1.4f}, {7, 8, -0.6f}, {5, 12, -0.8f}, {6, 10, 0.5f}, {4.5f, 34, -0.7f}};
+// Two gaps are wider than an ordinary jump: along the first a wall still stands (run on it), above the second hangs a cage for the hook.
+inline constexpr FLeap Bridge[] = {{0, 14, 0}, {12, 9, 0.4f}, {20, 10, -0.6f}, {5, 22, 0.3f}};
+inline constexpr int WallGap = 1, HookGap = 2; // the pieces after those gaps
+inline constexpr float BridgeWallX = -3.9f;     // the wall stands this far to the side of the middle line, 1.6 thick
 
 template <typename F> void ForLandmarks(F Fn)
 {
@@ -184,7 +188,7 @@ struct FWorld
 		float T;
 		const float D = SegDist(P, CanyonA, CanyonB, T);
 		const float Ends = Smooth(std::min(T, 1.f - T) / 0.28f); // fades out, so there is always a way to walk out
-		return Ends * (1.f - Smooth((D - CanyonHalf * 0.55f) / (CanyonHalf * 0.6f)));
+		return Ends * (1.f - Smooth((D - CanyonHalf + CanyonSlope) / CanyonSlope));
 	}
 
 	float Height(float X, float Y) const
@@ -220,7 +224,12 @@ struct FWorld
 				H = Mix(Shore, std::max(H, WaterZ + 1.5f), Smooth((D - LakeR - 10.f) / 110.f));
 			}
 		}
-		H -= CanyonDepth * Canyon(P);
+		if (const float In = Canyon(P); In > 0.f)
+		{
+			const float L = Dist(CanyonA, CanyonB), DX = (CanyonB.X - CanyonA.X) / L, DY = (CanyonB.Y - CanyonA.Y) / L;
+			const float U = (X - CanyonA.X) * DX + (Y - CanyonA.Y) * DY - L * 0.5f, V = -(X - CanyonA.X) * DY + (Y - CanyonA.Y) * DX;
+			H = Mix(H, CanyonFloor + 2.6f * Smooth((std::fabs(V - RiverBend(U)) - 7.f) / 7.f) + 0.5f * Fbm(X / 7.f, Y / 7.f, Seed + 21, 2), In);
+		}
 
 		for (const FPeak& K : Peaks)
 		{
@@ -379,6 +388,43 @@ struct FWorld
 		return Out;
 	}
 
+	/** What is left of the walls on the bridge: the long piece that leads over the wide gap comes first, then low parapets. */
+	std::vector<FBox3> BridgeWalls() const
+	{
+		std::vector<FBox3> Out;
+		const std::vector<FBox3> Decks = BridgeDecks();
+		const float A = Decks[0].Yaw / 57.29578f;
+		const V2 D{std::cos(A), std::sin(A)}, N{D.Y, -D.X}; // N points along the canyon
+		const auto Box = [&](const FBox3& From, float S, float Side, float Len, float Thick, float Z0, float Z1, EMat Mat)
+		{
+			Out.push_back({{From.C.X + D.X * S + N.X * Side, From.C.Y + D.Y * S + N.Y * Side, (Z0 + Z1) * 0.5f}, {Len, Thick, Z1 - Z0}, From.Yaw, Mat});
+		};
+		const FBox3 &Before = Decks[WallGap - 1], &After = Decks[WallGap];
+		const float Gap = Dist({Before.C.X, Before.C.Y}, {After.C.X, After.C.Y}) - (Before.S.X + After.S.X) * 0.5f, Mid = (Before.S.X + Gap) * 0.5f, Top = std::max(Before.Top(), After.Top());
+		Box(Before, Mid, BridgeWallX, Gap + 9.f, 1.6f, Top - 3.f, Top + 7.f, EMat::Stone);
+		Box(Before, Mid - 7.f, BridgeWallX, 6.f, 1.4f, Top + 7.f, Top + 9.4f, EMat::Stone); // its broken top
+		Box(Before, Mid + 3.f, BridgeWallX, 3.f, 1.5f, Top + 7.f, Top + 8.3f, EMat::Stone);
+		for (const float S : {Mid - 9.f, Mid + 9.f}) // the piers it stands on
+		{
+			const V2 P{Before.C.X + D.X * S + N.X * (BridgeWallX - 0.6f), Before.C.Y + D.Y * S + N.Y * (BridgeWallX - 0.6f)};
+			AddColumn(Out, P, Top - 2.f, 3.2f, Before.Yaw, EMat::Dark);
+		}
+		for (size_t I = 0; I < Decks.size(); ++I)
+		{
+			const FBox3& Q = Decks[I];
+			for (const float Side : {-1.f, 1.f})
+			{
+				if (Side < 0 && (I + 1 == WallGap || I == WallGap)) { continue; } // the great wall is here
+				for (float S = -Q.S.X * 0.5f + 1.2f; S < Q.S.X * 0.5f - 1.2f; S += 2.6f)
+				{
+					const float H = Hash01(static_cast<int>(I * 100 + (S + 50.f) * 2.f), static_cast<int>(Side), Seed + 33u);
+					if (H > 0.45f) { Box(Q, S, Side * 2.2f, 2.5f, 0.55f, Q.Top(), Q.Top() + 0.35f + 1.1f * (H - 0.45f) / 0.55f, EMat::Stone); }
+				}
+			}
+		}
+		return Out;
+	}
+
 	std::vector<FBox3> TowerLedges() const // spiral up the citadel tower
 	{
 		std::vector<FBox3> Out;
@@ -436,6 +482,7 @@ struct FWorld
 		// Bridge and its piers
 		const std::vector<FBox3> Decks = BridgeDecks();
 		Append(Decks);
+		Append(BridgeWalls());
 		for (const FBox3& D : Decks) { AddColumn(Out, {D.C.X, D.C.Y}, D.C.Z - 0.6f, 3.6f, D.Yaw, EMat::Dark); }
 
 		// Citadel: tower, ledges, crown, broken curtain wall

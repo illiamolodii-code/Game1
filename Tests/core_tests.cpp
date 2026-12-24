@@ -2,6 +2,7 @@
 // g++ -std=c++20 -O2 Tests/core_tests.cpp -o /tmp/ash_tests && /tmp/ash_tests
 #include "../Source/Game1/Core/AshArmsCore.h"
 #include "../Source/Game1/Core/AshChurchCore.h"
+#include "../Source/Game1/Core/AshGorgeCore.h"
 #include "../Source/Game1/Core/AshSynthCore.h"
 #include "../Source/Game1/Core/AshTowerCore.h"
 #include "../Source/Game1/Core/AshWorldCore.h"
@@ -36,7 +37,48 @@ int main(int Argc, char** Argv)
 {
 	std::printf("max gap: flat %.1f m, +1.5 m %.1f m\n", MaxGap(0), MaxGap(1.5f));
 	const FWorld W(1337);
-	Chain("bridge", W.BridgeDecks());
+	{ // the bridge: every gap can be jumped, except two that offer a wall to run on and a cage for the hook
+		const auto D = W.BridgeDecks(), Walls = W.BridgeWalls();
+		for (size_t I = 1; I < D.size(); ++I)
+		{
+			const float Gap = Dist({D[I].C.X, D[I].C.Y}, {D[I - 1].C.X, D[I - 1].C.Y}) - (D[I].S.X + D[I - 1].S.X) * 0.5f, Rise = D[I].Top() - D[I - 1].Top();
+			if (I == WallGap)
+			{
+				const V3 A = gorge::In({D[I - 1].C.X, D[I - 1].C.Y, 0}), B = gorge::In({D[I].C.X, D[I].C.Y, 0}), C = gorge::In({Walls[0].C.X, Walls[0].C.Y, 0});
+				CHECK(C.Y - Walls[0].S.X * .5f < A.Y + D[I - 1].S.X * .5f - 2 && C.Y + Walls[0].S.X * .5f > B.Y - D[I].S.X * .5f + 2 && Walls[0].Top() > D[I].Top() + 5, "the wall does not span its gap");
+				CHECK(std::fabs(std::fabs(C.X - A.X) - 3.9f) < .1f, "the wall is %.1f m aside", C.X - A.X);
+			}
+			else if (I == HookGap)
+			{
+				const V3 A = gorge::In({D[I - 1].C.X, D[I - 1].C.Y, 0}), B = gorge::In({D[I].C.X, D[I].C.Y, 0});
+				CHECK(gorge::CageAt.Y > A.Y && gorge::CageAt.Y < B.Y && Gap < 24, "the cage does not hang over its gap: %.1f in %.1f..%.1f", gorge::CageAt.Y, A.Y, B.Y);
+				CHECK(gorge::DeckZ + gorge::CageUp - D[I].Top() > 7, "cage too low");
+			}
+			else { CHECK(Gap <= MaxGap(Rise), "bridge step %zu gap %.2f max %.2f", I, Gap, MaxGap(Rise)); }
+		}
+	}
+	{ // the gorge: the rock hides the terrain behind it, the skeleton leaves the bridge free, the river has banks
+		size_t Tris = 0;
+		for (const int Side : {-1, 1})
+		{
+			const FHellMesh C = gorge::Cliff(W, Side, -gorge::Long, gorge::Long);
+			Tris += C.I.size() / 3;
+			int Behind = 0, Num = 0;
+			for (const V3& P : C.P)
+			{
+				CHECK(std::isfinite(P.X + P.Y + P.Z), "cliff vertex");
+				if (std::fabs(P.X) > 120 || std::fabs(P.Y) > CanyonHalf - 1.f) { continue; }
+				++Num; Behind += P.Z < gorge::Ground(W, P.X, P.Y) - 3.5f;
+			}
+			CHECK(Behind * 100 < Num, "%d of %d cliff points under the terrain", Behind, Num);
+		}
+		const FHellMesh B = gorge::Bones(), S = gorge::SkullMesh(), I = gorge::Iron();
+		for (const V3& P : B.P) { CHECK(std::fabs(P.X) > 4.f || P.Z > gorge::DeckZ + 8 || P.Z < gorge::DeckZ - 12, "a bone blocks the bridge at %.1f %.1f %.1f", P.X, P.Y, P.Z); }
+		float Low = 1e9f, High = -1e9f;
+		for (float X = -90; X <= 90; X += 3) { Low = std::min(Low, CanyonRiver - gorge::Ground(W, X, RiverBend(X))); High = std::max(High, CanyonRiver - gorge::Ground(W, X, RiverBend(X) + 14.5f)); }
+		CHECK(Low > 0.4f && Low < 2.f && High < 0.f, "river depth %.2f, bank %.2f", Low, High);
+		std::printf("gorge: cliffs %zu, bones %zu, skull %zu, iron %zu triangles, %zu bodies, %zu hanged, %zu cages\n", Tris, B.I.size() / 3, S.I.size() / 3, I.I.size() / 3, gorge::Bodies(W).size(), gorge::Nooses(W).size(), gorge::Cages().size());
+	}
 	Chain("tower", W.TowerLedges());
 	CHECK(FWorld::TowerTop() - W.TowerLedges().back().Top() < 2.f, "tower top out of reach");
 	for (uint32_t S = 1; S <= 300; ++S)

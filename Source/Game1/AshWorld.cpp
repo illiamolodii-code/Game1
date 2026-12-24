@@ -3,6 +3,7 @@
 #include "AshCharacter.h"
 #include "AshCombat.h"
 #include "AshDead.h"
+#include "AshGorge.h"
 #include "AshChurch.h"
 #include "AshBishop.h"
 #include "AshHell.h"
@@ -132,6 +133,7 @@ void AAshWorld::Build()
 	Hell->Build(Seed);
 	Dead = GetWorld()->SpawnActor<AAshDead>();
 	Dead->Build(Core, Seed);
+	GetWorld()->SpawnActor<AAshGorge>()->Build(Core, WaterMat, Dead, WetMats);
 	Tower = GetWorld()->SpawnActor<AAshTower>();
 	Tower->Build();
 	AddShrine(Hell->ShrineSpot()); // the way back to life begins at the foot of the shaft
@@ -706,14 +708,16 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 		const FVector Past = Below > 0.5f ? FVector(35.0, -20.0, 170.0) - Lean * 0.4 // in hell the same streaks are embers that rise
 			: FVector(330.0, 190.0, 0.0) * (0.6 + Storm) - FVector(0.0, 0.0, 2300.0) - FVector(Lean.X, Lean.Y, FMath::Clamp(RainDrift.Z, -400.0, 400.0));
 		RainDrop = FMath::Fmod(RainDrop + static_cast<float>(Past.Size()) * Dt, 300.f * 2048.f);
-		const float Floor = Below > 0.f ? Hell->BloodZ(Eye) : FMath::Max(GroundZ(Eye), ash::WaterZ * M);
-		MistFloor = MistFloor == 0.f || FMath::Abs(Floor - MistFloor) > 1500.f ? Floor : FMath::FInterpTo(MistFloor, Floor, Dt, 1.5f);
+		const float Gorge = Below > 0.f ? 0.f : AAshGorge::Inside(Core, Eye); // its mist lies on the river, far below the bridge
+		const float Floor = Below > 0.f ? Hell->BloodZ(Eye) : Gorge > 0.02f ? GroundZ(Eye) : FMath::Max(GroundZ(Eye), ash::WaterZ * M);
+		GorgeMist = FMath::FInterpTo(GorgeMist, Gorge, Dt, 1.5f);
+		MistFloor = MistFloor == 0.f || FMath::Abs(Floor - MistFloor) > 6500.f ? Floor : FMath::FInterpTo(MistFloor, Floor, Dt, 1.5f);
 		PostMat->SetVectorParameterValue(TEXT("Fall"), FLinearColor(-Past.GetSafeNormal()));
 		PostMat->SetScalarParameterValue(TEXT("Drop"), RainDrop);
 		PostMat->SetScalarParameterValue(TEXT("Rain"), Below > 0.5f ? 0.16f * Below : Rain);
 		PostMat->SetScalarParameterValue(TEXT("Hell"), Below);
 		PostMat->SetVectorParameterValue(TEXT("HellHaze"), Hell->AirColor(HellEye) * 5.5f);
-		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * FMath::Lerp(1.f, 1.15f, Storm));
+		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * FMath::Lerp(1.f, 1.15f, Storm) * (1.f + 0.9f * GorgeMist));
 		PostMat->SetScalarParameterValue(TEXT("Lift"), CVarLift.GetValueOnGameThread() * FMath::Lerp(1.f, 1.4f, Storm));
 		PostMat->SetScalarParameterValue(TEXT("Floor"), MistFloor);
 		PostMat->SetScalarParameterValue(TEXT("Flash"), F);

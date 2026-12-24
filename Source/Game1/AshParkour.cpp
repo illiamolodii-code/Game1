@@ -3,6 +3,7 @@
 
 #include "AshArms.h"
 #include "AshUtil.h"
+#include "Core/AshGorgeCore.h"
 #include "AshWorld.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -337,5 +338,86 @@ void AAshCharacter::TickParkourTest(float Dt)
 		UE_LOG(LogTemp, Display, TEXT("[Ash] parkour %s: %s, %.2f, %.1f s, at %s"), Names[Step], bDone ? TEXT("ok") : TEXT("FAILED"), Value, Clock, *(P / 100.0).ToCompactString());
 		if (Step + 1 < Num) { Begin(Step + 1); }
 		else { FPlatformMisc::RequestExit(false); }
+	}
+}
+
+/** -AshBridge: crosses the broken bridge by itself, piece after piece: jumps, runs along the wall, hooks the cage. */
+void AAshCharacter::TickBridgeTest(float Dt)
+{
+	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("AshBridge"));
+	if (!bEnabled || !GetController() || !Ash()) { return; }
+	static const ash::FWorld W(static_cast<uint32>(Ash()->Seed));
+	static const std::vector<ash::FBox3> Decks = W.BridgeDecks();
+	static float Clock = 0.f, Total = 0.f, Wall = 0.f;
+	static int32 On = -1, Shots = 0, Pulled = 0;
+	static bool bWasHook = false;
+	const double Turn = FMath::DegreesToRadians(Decks[0].Yaw);
+	const FVector D(FMath::Cos(Turn), FMath::Sin(Turn), 0.0), N(D.Y, -D.X, 0.0), O = FVector(Decks[0].C.X, Decks[0].C.Y, 0.0) * 100.0;
+	const auto Mid = [&](int32 I) { return FVector::DotProduct(FVector(Decks[I].C.X, Decks[I].C.Y, 0.0) * 100.0 - O, D); };
+	const auto Shoot = [&](const TCHAR* What) { FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Shots") / FString::Printf(TEXT("br_%s.png"), What)), true, false); ++Shots; };
+	Clock += Dt;
+	if (On < 0)
+	{
+		if (GetWorld()->GetTimeSeconds() < 4.f) { return; }
+		On = 0; Clock = 0.f;
+		TeleportTo(O - D * 600.0 + FVector(0.0, 0.0, Decks[0].Top() * 100.0 + 110.0), D.Rotation(), false, true);
+		GetController()->SetControlRotation(D.Rotation());
+		return;
+	}
+	if (Clock < 5.f && On == 0 && Total == 0.f) { if (Clock > 4.f && !Shots) { Shoot(TEXT("start")); } return; } // let the picture settle
+	Total += Dt;
+	const FVector P = GetActorLocation() - O, V = GetVelocity();
+	const double S = FVector::DotProduct(P, D), Side = FVector::DotProduct(P, N);
+	const bool bGround = GetCharacterMovement()->IsMovingOnGround();
+	const int32 Last = static_cast<int32>(Decks.size()) - 1;
+	if (bGround)
+	{
+		for (int32 I = On + 1; I <= Last; ++I)
+		{
+			if (FMath::Abs(S - Mid(I)) < Decks[I].S.X * 50.0 + 40.0 && FMath::Abs(P.Z - Decks[I].Top() * 100.0 - 95.0) < 60.0)
+			{
+				On = I;
+				UE_LOG(LogTemp, Display, TEXT("[Ash] bridge piece %d of %d reached after %.1f s, wall run %.2f s, hook %d"), I, Last, Total, Wall, Pulled);
+			}
+		}
+	}
+	const double Edge = Mid(On) + Decks[On].S.X * 50.0 - S; // to the end of the piece
+	const bool bToWall = On == ash::WallGap - 1, bToHook = On == ash::HookGap - 1;
+	const double Want = bToWall ? ash::BridgeWallX * 100.0 + 80.0 + 45.0 : 0.0;
+	const FVector Look = D * 700.0 + N * (Want - Side);
+	InForward = 1.f;
+	if (bToHook && bGround && Edge < 260.0)
+	{
+		const FVector Eye = Camera->GetComponentLocation();
+		const ash::V3 C = ash::gorge::Out({ash::gorge::CageAt.X, ash::gorge::CageAt.Y, ash::gorge::DeckZ + ash::gorge::CageUp});
+		GetController()->SetControlRotation((FVector(C.X, C.Y, C.Z) * 100.0 - Eye).Rotation());
+		InForward = 0.f;
+		if (HookStep == EHook::Off && V.Size2D() < 100.0) { if (bCanHook) { HookPressed(); } }
+		if (State != EState::Hook) { if (Total > 40.f) { UE_LOG(LogTemp, Display, TEXT("[Ash] bridge crossing FAILED: the cage is out of reach")); FPlatformMisc::RequestExit(false); } return; }
+	}
+	if (State == EState::Hook)
+	{
+		if (!bWasHook) { ++Pulled; bWasHook = true; }
+		if (Shots == 2 && !bGround) { Shoot(TEXT("hook")); }
+		if (S > Mid(On + 1) - Decks[On + 1].S.X * 50.0 - 1050.0) { HookReleased(); }
+		return;
+	}
+	bWasHook = false;
+	GetController()->SetControlRotation(Look.Rotation());
+	if (State == EState::WallRun)
+	{
+		Wall += Dt;
+		if (Wall > 0.35f && Shots == 1) { Shoot(TEXT("wall")); }
+		if (S > Mid(On + 1) - Decks[On + 1].S.X * 50.0 + 60.0) { InForward = 0.f; } // let go above the stone
+	}
+	else if (!bGround && On < Last && S > Mid(On + 1) - Decks[On + 1].S.X * 50.0) { InForward = S > Mid(On + 1) ? -1.f : 0.f; } // over the next piece: come down on it
+	else if (bGround && On < Last && Edge < 130.0) { JumpPressed(); }
+	else if (!bGround && V.Z < -350.0 && On < Last && S < Mid(On + 1) - Decks[On + 1].S.X * 50.0 + 60.0) { JumpPressed(); }
+	const bool bOver = On == Last && S > Mid(Last), bFell = P.Z < 500.0;
+	if (bOver || bFell || Total > 40.f)
+	{
+		static bool bSaid = false;
+		if (!bSaid) { bSaid = true; UE_LOG(LogTemp, Display, TEXT("[Ash] bridge crossing %s: piece %d of %d, %.1f s, along %.1f m, side %.1f m, height %.1f m"), bOver ? TEXT("ok") : TEXT("FAILED"), On, Last, Total, S / 100.0, Side / 100.0, P.Z / 100.0); }
+		if (Total > 0.f) { FPlatformMisc::RequestExit(false); }
 	}
 }

@@ -249,6 +249,7 @@ void AAshCharacter::Tick(float DeltaSeconds)
 	TickSafety(Dt);
 	TickMoveTest();
 	TickParkourTest(Dt);
+	TickBridgeTest(Dt);
 	TickHook(Dt);
 	SwordTime += Dt;
 	Mana = FMath::Min(100.f, Mana + 11.f * Dt);

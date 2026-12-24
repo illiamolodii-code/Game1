@@ -19,6 +19,8 @@ public:
 	/** More bodies for places that have their own, e.g. churches. Call before the first Update. */
 	void Add(int32 Kind, const FTransform& At) { HeapAt[Kind].Add(At); }
 	void AddPerch(const FVector& At, float Yaw);
+	/** More vultures that circle above a place. */
+	void AddFlock(const FVector& Centre, int32 Num);
 	void Update(float Dt, const FVector& Eye, bool bUnderground);
 
 private:

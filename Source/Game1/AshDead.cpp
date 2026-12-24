@@ -114,6 +114,16 @@ void AAshDead::Build(const ash::FWorld& World, int32 InSeed)
 
 void AAshDead::AddPerch(const FVector& At, float Yaw) { Sitting->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), At, FVector(1.5f)), true); }
 
+void AAshDead::AddFlock(const FVector& Centre, int32 Num)
+{
+	ash::FRand Rng(Num * 77u + 5u);
+	for (int32 K = 0; K < Num; ++K)
+	{
+		Flock.Add(FBird{Centre, Rng.In(16.f, 46.f) * M, Rng.In(6.f, 34.f) * M, Rng.In(0.f, 6.28f), Rng.In(6.5f, 10.f) * M, Rng.In(1.3f, 1.9f)});
+		Birds->AddInstance(FTransform::Identity);
+	}
+}
+
 void AAshDead::Gather(const FVector& Eye)
 {
 	using namespace ash;
