@@ -36,6 +36,8 @@ def _kind(name):
 
 
 def import_textures(force=False):
+    # The new importer (Interchange) writes the full path of the PNG, with the user's name, into the asset. The old one keeps a relative path
+    unreal.SystemLibrary.execute_console_command(None, "Interchange.FeatureFlags.Import.PNG 0")
     for name in TEXTURES:
         file = os.path.join(ART, name + ".png")
         path = f"{ROOT}/{name}"
@@ -44,7 +46,7 @@ def import_textures(force=False):
                 unreal.log_error(f"[Ash] {file} is missing: run Tools/bake_textures.cpp")
             continue
         with open(file, "rb") as f:
-            stamp = hashlib.md5(f.read()).hexdigest() + "-5"
+            stamp = hashlib.md5(f.read()).hexdigest() + "-6"
         if not force and EAL.does_asset_exist(path) and EAL.get_metadata_tag(EAL.load_asset(path), TAG) == stamp:
             continue
         task = unreal.AssetImportTask()
