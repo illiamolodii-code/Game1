@@ -29,7 +29,7 @@ private:
 };
 
 UENUM()
-enum class EAshShot : uint8 { Quarrel, Fireball, Hex };
+enum class EAshShot : uint8 { Quarrel, Fireball };
 
 UCLASS()
 class GAME1_API AAshProjectile : public AActor
@@ -72,6 +72,6 @@ private:
 
 namespace AshCombat
 {
-	/** Routes damage to whatever was hit. bBlade: the sword is the only thing that breaks upper sigils. */
-	void Damage(AActor* Target, UPrimitiveComponent* Part, float Amount, bool bBlade, const FVector& Push);
+	/** Routes damage to whatever was hit. New enemies are added here. */
+	void Damage(AActor* Target, float Amount, const FVector& Push);
 }

@@ -14,7 +14,7 @@ enum class ESfx : uint8_t { Shot, Zap, Fire, Sword, Hit, Stomp, Thunder, Jump, H
 class FSynth
 {
 public:
-	std::atomic<float> Intensity{0.f};   // 0 exploration, 1 colossus fight
+	std::atomic<float> Intensity{0.f};   // 0 exploration, 1 boss fight
 	std::atomic<float> Wind{0.3f};
 
 	void Init(float InRate) { Rate = InRate; }

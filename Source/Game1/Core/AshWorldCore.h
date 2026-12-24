@@ -125,6 +125,9 @@ inline constexpr FLandmark Sanctuary{{-620, -520}, 26, 24};
 inline constexpr FLandmark Citadel{{0, 60}, 55, 30};
 inline constexpr FLandmark Arenas[3] = {{{480, -120}, 90, 12}, {{-260, 620}, 95, 18}, {{620, 560}, 105, 40}};
 inline constexpr FLandmark Ruins[3] = {{{-400, 20}, 42, 20}, {{230, 330}, 42, 26}, {{430, -400}, 42, 14}};
+inline constexpr FLandmark Maw{{-555, -495}, 18, 25};           // the way down to hell, straight ahead of the start. See AshHellCore.h
+// The largest heaps of the dead, vultures circle above them
+inline constexpr V2 HeapsAt[] = {{-556, -556}, {-408, -262}, {-45, -470}, {62, -205}, {92, 62}, {-172, 392}, {-260, 600}, {500, -120}, {452, -330}, {262, 300}, {610, 580}, {-330, 60}};
 inline constexpr FPeak Peaks[2] = {{{1330, 330}, 560, 620}, {{1210, 860}, 430, 450}};
 
 inline constexpr V2 LakeP{230, -640};
@@ -149,7 +152,7 @@ inline constexpr FLeap Bridge[] = {{0, 26, 0}, {4, 12, 0}, {5.5f, 8, 0.6f}, {5, 
 
 template <typename F> void ForLandmarks(F Fn)
 {
-	Fn(Sanctuary); Fn(Citadel);
+	Fn(Sanctuary); Fn(Citadel); Fn(Maw);
 	for (const FLandmark& L : Arenas) { Fn(L); }
 	for (const FLandmark& L : Ruins) { Fn(L); }
 }
@@ -243,12 +246,36 @@ struct FWorld
 		return bOk;
 	}
 
+	// ---- the dead: at most one body per cell, the grass is trampled around it
+	static constexpr float DeadCell = 10.f;
+	bool DeadIn(int IX, int IY, V2& P, float& Roll) const // cheap: hashes only
+	{
+		if (Hash01(IX, IY, Seed + 60u) > 0.46f) { return false; }
+		P = {(IX + 0.2f + 0.6f * Hash01(IX, IY, Seed + 61u)) * DeadCell, (IY + 0.2f + 0.6f * Hash01(IX, IY, Seed + 62u)) * DeadCell};
+		Roll = Hash01(IX, IY, Seed + 63u);
+		return true;
+	}
+	bool DeadFits(V2 P) const // not in the lake, on cliffs, at the start or in the maw
+	{
+		return Dist(P, LakeP) > LakeR + 4.f && Dist(P, Maw.P) > 17.f && Dist(P, Sanctuary.P) > 13.f && Dist(P, Citadel.P) > 11.f && std::hypot(P.X, P.Y) < 1250.f && Normal(P.X, P.Y).Z > 0.8f;
+	}
+	float Trampled(V2 P) const // 1 = nobody lies here
+	{
+		float K = 1.f;
+		for (const V2& H : HeapsAt) { K = std::min(K, Smooth((Dist(P, H) - 7.f) / 4.f)); }
+		const int CX = static_cast<int>(std::floor(P.X / DeadCell)), CY = static_cast<int>(std::floor(P.Y / DeadCell));
+		V2 Q; float Roll;
+		if (DeadIn(CX, CY, Q, Roll)) { K = std::min(K, Smooth((Dist(P, Q) - 1.5f) / 0.9f)); }
+		return K;
+	}
+
 	// 0..1. Tall meadow almost everywhere, worn away on roads, in arenas and on cliffs.
 	float Grass(float X, float Y) const
 	{
 		const V2 P{X, Y};
 		float G = Smooth((RoadDist(P) - 1.6f) / 3.f);
 		ForLandmarks([&](const FLandmark& L) { G *= 0.4f + 0.6f * Smooth((Dist(P, L.P) - L.R * 0.75f) / (L.R * 0.5f)); });
+		G *= Smooth((Dist(P, Maw.P) - 14.5f) / 3.f) * Trampled(P);
 		G *= Smooth((Dist(P, LakeP) - LakeR + 2.f) / 8.f) * (1.f - Clamp01(Canyon(P) * 4.f));
 		G *= Smooth((Normal(X, Y).Z - 0.74f) / 0.14f);
 		return G * Smooth((Fbm(X / 55.f, Y / 55.f, Seed + 9, 2) + 0.75f) / 0.5f);
@@ -361,7 +388,7 @@ struct FWorld
 			const float H = 4.f + 9.f * Hash01(I, 2, 11), Base = Height(P.X, P.Y) - 2.f;
 			Out.push_back({{P.X, P.Y, Base + (H + 2.f) * 0.5f}, {2.4f, 10.6f, H + 2.f}, A * 57.29578f, EMat::Stone});
 		}
-		// Arenas: standing stones, the only cover from a colossus
+		// Arenas: standing stones, the only cover in a boss fight
 		for (int K = 0; K < 3; ++K)
 		{
 			const int N = 10 + K * 2;

@@ -3,7 +3,6 @@
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
 
-#include "AshColossus.h"
 #include "AshCombat.h"
 #include "AshFigureMeshes.h"
 #include "AshUtil.h"
@@ -32,7 +31,7 @@ namespace
 	constexpr float Run = 1150.f;
 	constexpr float GravityScale = 2.25f;
 	constexpr float JumpSpeed = 830.f, AirJumpSpeed = 800.f;
-	constexpr float DashSpeed = 3500.f, DashLength = 0.17f, DashRecharge = 0.9f;
+	constexpr float DashSpeed = 5000.f, DashLength = 0.155f, DashRecharge = 0.9f;
 	static_assert(Run >= ash::move::Sprint * 100.f && JumpSpeed >= ash::move::Jump * 100.f && AirJumpSpeed >= ash::move::AirJump * 100.f);
 	const FLinearColor MagicBlue(0.35f, 0.65f, 1.f);
 	// Where the weapons rest in front of the camera, cm: low and to the sides, the middle of the screen stays clear
@@ -74,7 +73,7 @@ AAshCharacter::AAshCharacter()
 void AAshCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-	Checkpoint = GetActorLocation();
+	Checkpoint = Start = GetActorLocation();
 
 	// First-person hands: greatsword on the right, crossbow on the left, a rune that lights the way
 	auto Joint = [this](const FVector& At)
@@ -160,6 +159,7 @@ void AAshCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindAction(TEXT("Dash"), IE_Pressed, this, &AAshCharacter::Dash);
 	Input->BindAction(TEXT("Zap"), IE_Pressed, this, &AAshCharacter::Zap);
 	Input->BindAction(TEXT("Fire"), IE_Pressed, this, &AAshCharacter::Fireball);
+	Input->BindAction(TEXT("Centre"), IE_Pressed, this, &AAshCharacter::GoToCentre);
 	Input->BindAction(TEXT("Sword"), IE_Pressed, this, &AAshCharacter::Sword);
 }
 
@@ -174,13 +174,6 @@ void AAshCharacter::OnTurnRate(float V) { AddControllerYawInput(V * 70.f * GetWo
 void AAshCharacter::OnLookRate(float V) { AddControllerPitchInput(-V * 55.f * GetWorld()->GetDeltaSeconds()); }
 
 AAshWorld* AAshCharacter::Ash() const { return AAshWorld::Get(GetWorld()); }
-
-AActor* AAshCharacter::GetFooting() const
-{
-	if (State == EState::Grip || State == EState::Mantle) { return Hold.IsValid() ? Hold->GetOwner() : nullptr; }
-	const UActorComponent* Base = Cast<UActorComponent>(GetCharacterMovement()->GetMovementBaseObject());
-	return Base ? Base->GetOwner() : nullptr;
-}
 
 bool AAshCharacter::Trace(FHitResult& Out, const FVector& From, const FVector& To) const
 {
@@ -199,9 +192,10 @@ void AAshCharacter::TickMoveTest()
 	static FVector From;
 	const float Now = GetWorld()->GetTimeSeconds();
 	const FVector Here = GetActorLocation();
+	if (Step < 0) { GetController()->SetControlRotation(FRotator(0.f, 50.f, 0.f)); } // along the road, past the maw of hell
 	Top = FMath::Max(Top, static_cast<float>(Here.Z - Base));
 	InForward = Step >= 0 && Step < 7 ? 1.f : 0.f;
-	if (Step == 3 && bAirJump && GetVelocity().Z < 0.0) { JumpPressed(); }
+	if (Step == 3 && AirJumps > 0 && GetVelocity().Z < 0.0) { JumpPressed(); }
 	static bool bPicture = false;
 	if (Step == 8 && !bPicture && DashTime > 0.f && DashTime < 0.08f) // what a dash looks like
 	{
@@ -215,19 +209,18 @@ void AAshCharacter::TickMoveTest()
 	{
 	case 0: Log(TEXT("run speed m/s"), GetVelocity().Size2D() / 100.0); break;
 	case 1: Log(TEXT("jump height m"), Top / 100.0); break;
-	case 3: Log(TEXT("double jump height m"), Top / 100.0); Log(TEXT("double jump length m"), Went); break;
-	case 4: Log(TEXT("first dash m"), Went); break;
-	case 5: Log(TEXT("second dash m"), Went); Log(TEXT("dashes left"), Dashes); Dash(); Log(TEXT("third dash refused"), DashTime <= 0.f); break;
+	case 3: Log(TEXT("triple jump height m"), Top / 100.0); Log(TEXT("triple jump length m"), Went); break;
+	case 4: Log(TEXT("dash m"), Went); Dash(); Log(TEXT("second dash refused"), DashTime <= 0.f); break;
 	case 7: Log(TEXT("speed 0.4 s after release"), GetVelocity().Size2D() / 100.0); Log(TEXT("dashes after rest"), Dashes); Dash(); break;
 	case 8: FPlatformMisc::RequestExit(false); break;
 	default: break;
 	}
 	++Step;
-	static const float Wait[9] = {1.f, 0.75f, 0.5f, 1.25f, 0.2f, 0.2f, 2.f, 0.4f, 1.5f};
+	static const float Wait[9] = {1.f, 0.75f, 0.5f, 2.2f, 0.2f, 0.2f, 2.f, 0.4f, 1.5f};
 	Next = Now + Wait[FMath::Min(Step, 8)];
 	From = Here; Base = Here.Z; Top = 0.f;
 	if (Step == 1 || Step == 3) { JumpPressed(); }
-	if (Step == 4 || Step == 5) { Dash(); }
+	if (Step == 4) { Dash(); }
 }
 
 // ------------------------------------------------------------------------------------------- movement
@@ -302,7 +295,7 @@ void AAshCharacter::TickFree(float Dt)
 void AAshCharacter::Landed(const FHitResult& Hit)
 {
 	Super::Landed(Hit);
-	bAirJump = true;
+	AirJumps = MaxAirJumps;
 	bWallUsed = false;
 	const float Fall = static_cast<float>(-GetCharacterMovement()->Velocity.Z);
 	Kick = FMath::Clamp((Fall - 700.f) / 300.f, 0.f, 6.f); // ordinary hops do not shake the view
@@ -319,7 +312,7 @@ void AAshCharacter::JumpPressed()
 	if (State == EState::WallRun)
 	{
 		const FVector Out = Move->Velocity.GetSafeNormal2D() * Run * 0.95 + WallNormal * 750.0 + FVector(0.0, 0.0, JumpSpeed);
-		bAirJump = true;
+		AirJumps = MaxAirJumps;
 		Leave(Out);
 	}
 	else if (State == EState::Grip)
@@ -335,9 +328,9 @@ void AAshCharacter::JumpPressed()
 		SlideOff();
 		Leap(JumpSpeed);
 	}
-	else if (bAirJump)
+	else if (AirJumps > 0)
 	{
-		bAirJump = false;
+		--AirJumps;
 		Leap(AirJumpSpeed);
 	}
 	else { JumpWish = 0.14f; return; }
@@ -465,7 +458,7 @@ bool AAshCharacter::TryGrip()
 	HoldPoint = T.InverseTransformPosition(Hit.ImpactPoint);
 	HoldNormal = T.InverseTransformVectorNoScale(Hit.ImpactNormal);
 	State = EState::Grip;
-	bAirJump = true;
+	AirJumps = MaxAirJumps;
 	bWallUsed = false;
 	GetCharacterMovement()->GravityScale = GravityScale;
 	GetCharacterMovement()->SetMovementMode(MOVE_Flying);
@@ -489,9 +482,7 @@ void AAshCharacter::TickGrip(float Dt)
 	const FVector Right = FVector::CrossProduct(N, Up); // screen right when facing the wall
 	FVector Step = Up * InForward + Right * InRight;
 	const bool bMoving = Step.SizeSquared() > 0.01;
-	const AAshColossus* Colossus = Cast<AAshColossus>(Hold->GetOwner());
-	const float Struggle = Colossus && Colossus->IsShaking() ? 3.5f : 1.f;
-	Stamina -= (bMoving ? 8.f : 3.5f) * Struggle * Dt;
+	Stamina -= (bMoving ? 8.f : 3.5f) * Dt;
 
 	if (bMoving)
 	{
@@ -563,7 +554,7 @@ void AAshCharacter::TickMantle(float Dt)
 	SetActorLocation(P, false, nullptr, ETeleportType::TeleportPhysics);
 	if (MantleTime >= 1.f)
 	{
-		bAirJump = true;
+		AirJumps = MaxAirJumps;
 		bWallUsed = false;
 		Leave((B - A).GetSafeNormal2D() * 450.0);
 	}
@@ -606,7 +597,7 @@ void AAshCharacter::Zap()
 	AAshBolt::Fire(GetWorld(), Muzzle(), End, MagicBlue, 0.32f, 7.f, 2600.f, 6000.f);
 	if (bHit)
 	{
-		AshCombat::Damage(Hit.GetActor(), Hit.GetComponent(), 38.f, false, Camera->GetForwardVector() * 900.0);
+		AshCombat::Damage(Hit.GetActor(), 38.f, Camera->GetForwardVector() * 900.0);
 		for (TActorIterator<AAshWraith> It(GetWorld()); It; ++It) // chains to spirits nearby
 		{
 			if (*It != Hit.GetActor() && FVector::Dist(It->GetActorLocation(), End) < 900.0)
@@ -637,10 +628,6 @@ void AAshCharacter::Sword()
 	AAshWorld* W = Ash();
 	if (W) { W->Sfx(ash::ESfx::Sword); }
 	const FVector Eye = Camera->GetComponentLocation(), Dir = Camera->GetForwardVector();
-	for (TActorIterator<AAshColossus> It(GetWorld()); It; ++It)
-	{
-		if (It->TrySword(Eye, 60.f)) { HitMark = 1.f; LightKick = 500.f; return; }
-	}
 	for (TActorIterator<AAshWraith> It(GetWorld()); It; ++It)
 	{
 		const FVector To = It->GetActorLocation() - Eye;
@@ -675,6 +662,24 @@ void AAshCharacter::Bless(const FVector& At)
 	Health = 100.f;
 }
 
+void AAshCharacter::Rise()
+{
+	Checkpoint = Start;
+	Respawn();
+}
+
+void AAshCharacter::GoToCentre()
+{
+	FHitResult Ground;
+	FCollisionQueryParams Skip(FName(TEXT("Centre")), true, this);
+	if (GetWorld()->LineTraceSingleByChannel(Ground, FVector(0.0, 0.0, 30000.0), FVector(0.0, 0.0, -5000.0), ECC_Visibility, Skip))
+	{
+		Checkpoint = Ground.ImpactPoint + FVector(0.0, 0.0, 130.0);
+		if (AController* Who = GetController()) { Who->SetControlRotation(FRotator(4.f, 25.f, 0.f)); } // towards the moon
+		Respawn();
+	}
+}
+
 void AAshCharacter::Respawn()
 {
 	Health = 100.f;
@@ -684,7 +689,6 @@ void AAshCharacter::Respawn()
 	SlideOff();
 	TeleportTo(Checkpoint, GetActorRotation(), false, true);
 	Leave(FVector::ZeroVector);
-	if (AAshWorld* W = Ash()) { W->ResetFights(); }
 }
 
 // ------------------------------------------------------------------------------------------- view

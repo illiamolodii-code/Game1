@@ -1,13 +1,12 @@
 #include "AshHUD.h"
 
 #include "AshCharacter.h"
-#include "AshColossus.h"
 #include "AshWorld.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
 #include "Styling/CoreStyle.h"
 
-static TAutoConsoleVariable<int32> CVarHud(TEXT("ash.HUD"), 0, TEXT("0 = clean screen with one aiming dot, 1 = bars, compass and messages"));
+static TAutoConsoleVariable<int32> CVarHud(TEXT("ash.HUD"), 0, TEXT("0 = clean screen with one aiming dot, 1 = bars and messages"));
 
 void AAshHUD::Bar(float X, float Y, float W, float H, float Fill, const FLinearColor& Color)
 {
@@ -54,23 +53,6 @@ void AAshHUD::DrawHUD()
 		DrawRect(Aim, CX - Open - Dot, H * 0.5f - Dot * 0.5f, Dot, Dot);
 		DrawRect(Aim, CX + Open, H * 0.5f - Dot * 0.5f, Dot, Dot);
 
-		if (const AAshColossus* Prey = Ash->NearestColossus(Hero->GetActorLocation()))
-		{
-			if (Prey->IsFighting())
-			{
-				Label(Prey->DisplayName, CX, 46.f * S, Pt(20.f), Bone);
-				Bar(CX - 380.f * S, 88.f * S, 760.f * S, 14.f * S, Prey->GetVitality(), Prey->IsKneeling() ? FLinearColor(0.95f, 0.65f, 0.15f) : FLinearColor(0.6f, 0.04f, 0.03f));
-			}
-			else // compass flame towards the nearest living colossus
-			{
-				const FVector To = Prey->GetActorLocation() - Hero->GetActorLocation();
-				const float Angle = static_cast<float>(FRotator::NormalizeAxis(To.Rotation().Yaw - Hero->GetControlRotation().Yaw));
-				const float Half = 300.f * S, X = CX + FMath::Clamp(Angle / 90.f, -1.f, 1.f) * Half;
-				DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.5f), CX - Half, 60.f * S, Half * 2.f, 3.f * S);
-				DrawRect(FLinearColor(1.f, 0.45f, 0.1f), X - 5.f * S, 48.f * S, 10.f * S, 26.f * S);
-				Label(FString::Printf(TEXT("%d м"), FMath::RoundToInt32(static_cast<float>(To.Size2D()) / 100.f)), X, 82.f * S, Pt(12.f), Bone);
-			}
-		}
 		if (Ash->MessageTime > 0.f)
 		{
 			Label(Ash->Message, CX, H * 0.24f, Pt(26.f), Bone.CopyWithNewOpacity(FMath::Min(1.f, Ash->MessageTime)));

@@ -7,7 +7,8 @@
 #include "AshWorld.generated.h"
 
 class AAshCharacter;
-class AAshColossus;
+class AAshDead;
+class AAshHell;
 class UAshSynthComponent;
 class UDirectionalLightComponent;
 class UExponentialHeightFogComponent;
@@ -55,9 +56,6 @@ public:
 	float GroundZ(const FVector& At) const; // cm
 	void Sfx(ash::ESfx Sound, float Gain = 1.f);
 	void Say(const FString& Text, float Seconds = 5.f);
-	void OnColossusSlain(AAshColossus* Dead);
-	void ResetFights();
-	AAshColossus* NearestColossus(const FVector& From) const;
 
 	/** Changes trees, rocks, ruins and fine relief. The map itself is authored in AshWorldCore.h. */
 	UPROPERTY(EditAnywhere, Category = "Ash|World") int32 Seed = 1337;
@@ -74,13 +72,13 @@ public:
 
 	FString Message;
 	float MessageTime = 0.f;
-	int32 Slain = 0;
 	bool bMaterialsMissing = false;
 
 private:
 	void BuildTerrain();
 	void BuildBoxes();
 	void BuildLook();
+	void AddShrine(const FVector& Floor);
 	void MakeRing(FAshGrassRing& Ring, int32 InCount, float InCell, float InSpacing, UStaticMesh* InMesh, bool bShadow);
 	int32 UpdateRing(FAshGrassRing& Ring, const FVector& Eye, int32 Budget);
 	void TickWeather(float Dt, const AAshCharacter* Hero);
@@ -95,13 +93,15 @@ private:
 	UPROPERTY() TObjectPtr<UPostProcessComponent> Post;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Dome;
 	UPROPERTY() TObjectPtr<UAshSynthComponent> Synth;
-	UPROPERTY() TArray<TObjectPtr<AAshColossus>> Colossi;
 	UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> WetMats;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> TerrainMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> GrassMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SkyMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WaterMat;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> PostMat; // palette, rain and ground mist
+
+	UPROPERTY() TObjectPtr<AAshHell> Hell;
+	UPROPERTY() TObjectPtr<AAshDead> Dead;
 
 	ash::FWorld Core;
 	FAshGrassRing Near, Far;

@@ -1,8 +1,10 @@
 #include "AshWorld.h"
 
 #include "AshCharacter.h"
-#include "AshColossus.h"
 #include "AshCombat.h"
+#include "AshDead.h"
+#include "AshHell.h"
+#include "AshNoble.h"
 #include "AshNatureMeshes.h"
 #include "AshSynthComponent.h"
 #include "AshUtil.h"
@@ -30,6 +32,7 @@
 static TAutoConsoleVariable<int32> CVarRenderLines(TEXT("ash.RenderLines"), 0, TEXT("Pixel rows on screen: fewer rows, bigger pixels. 0 = as the quality mode says."));
 static TAutoConsoleVariable<int32> CVarSound(TEXT("ash.Sound"), 0, TEXT("1 = music and effects, 0 = silence. Read when the level starts."));
 static TAutoConsoleVariable<float> CVarWeather(TEXT("ash.Weather"), 1.f, TEXT("How much rain and mist: 0 = none, 1 = normal"));
+static TAutoConsoleVariable<int32> CVarEnemies(TEXT("ash.Enemies"), 0, TEXT("1 = spirits in the ruins, 0 = nobody. Read when the level starts."));
 static TAutoConsoleVariable<int32> CVarQuality(TEXT("ash.Quality"), 1, TEXT("0 = speed, 1 = balance, 2 = beauty"));
 
 // What the three modes mean, as console commands. No anti-aliasing and nearest upscaling: hard square pixels.
@@ -105,27 +108,6 @@ float AAshWorld::GroundZ(const FVector& At) const
 void AAshWorld::Sfx(ash::ESfx Sound, float Gain) { if (Synth->IsPlaying()) { Synth->Play(Sound, Gain); } }
 void AAshWorld::Say(const FString& Text, float Seconds) { Message = Text; MessageTime = Seconds; }
 
-AAshColossus* AAshWorld::NearestColossus(const FVector& From) const
-{
-	AAshColossus* Best = nullptr;
-	for (AAshColossus* C : Colossi)
-	{
-		if (IsValid(C) && !C->IsDead() && (!Best || FVector::DistSquared2D(From, C->GetActorLocation()) < FVector::DistSquared2D(From, Best->GetActorLocation()))) { Best = C; }
-	}
-	return Best;
-}
-
-void AAshWorld::OnColossusSlain(AAshColossus* Dead)
-{
-	++Slain;
-	Say(Slain >= Colossi.Num() ? TEXT("ОСТАННІЙ КОЛОС УПАВ. НЕБО ВІЛЬНЕ.") : FString::Printf(TEXT("%s ПОВАЛЕНО"), *Dead->DisplayName), 9.f);
-}
-
-void AAshWorld::ResetFights()
-{
-	for (AAshColossus* C : Colossi) { if (IsValid(C)) { C->ResetFight(); } }
-}
-
 // ------------------------------------------------------------------------------------------- build
 void AAshWorld::Build()
 {
@@ -137,6 +119,11 @@ void AAshWorld::Build()
 	BuildLook();
 	BuildTerrain();
 	BuildBoxes();
+	Hell = GetWorld()->SpawnActor<AAshHell>();
+	Hell->Build(Seed);
+	Dead = GetWorld()->SpawnActor<AAshDead>();
+	Dead->Build(Core, Seed);
+	AddShrine(Hell->ShrineSpot()); // the way back to life begins at the foot of the shaft
 
 	GrassMat = AshU::MakeMaterial(this, TEXT("M_PixelGrass"), FLinearColor(0.35f, 0.3f, 0.1f));
 	MakeRing(Near, 9, 10.f, 0.6f, AshMesh::GrassClump(this, GrassMat, 12, 46.f, 160.f, 4.6f, 0), bGrassShadows);
@@ -145,30 +132,18 @@ void AAshWorld::Build()
 	UpdateRing(Near, Eye, MAX_int32);
 	UpdateRing(Far, Eye, MAX_int32);
 
-	struct FBoss { const TCHAR* Name; float Size; float Health; FLinearColor Rune; };
-	const FBoss Bosses[3] = {
-		{TEXT("ВАРТОВИЙ ПОПЕЛУ"), 0.8f, 160.f, FLinearColor(1.f, 0.42f, 0.1f)},
-		{TEXT("ДЗВОНАР"), 1.05f, 240.f, FLinearColor(0.3f, 1.f, 0.55f)},
-		{TEXT("КОРОЛЬ БЕЗ НЕБА"), 1.45f, 340.f, FLinearColor(1.f, 0.12f, 0.16f)}};
-	for (int32 I = 0; I < 3; ++I)
-	{
-		const ash::FLandmark& L = ash::Arenas[I];
-		const FVector At(L.P.X * M, L.P.Y * M, L.H * M);
-		AAshColossus* C = GetWorld()->SpawnActor<AAshColossus>(At, FRotator(0.f, 180.f, 0.f));
-		C->Setup(this, Bosses[I].Name, Bosses[I].Size, Bosses[I].Health, Bosses[I].Rune, L.R * M);
-		Colossi.Add(C);
-	}
 	for (const ash::FLandmark& L : ash::Ruins)
 	{
-		for (int32 I = 0; I < 4; ++I)
+		for (int32 I = 0; I < (CVarEnemies.GetValueOnGameThread() != 0 ? 4 : 0); ++I)
 		{
 			const float A = I * 1.57f + L.P.X;
 			const FVector At((L.P.X + 22.f * FMath::Cos(A)) * M, (L.P.Y + 22.f * FMath::Sin(A)) * M, (L.H + 9.f) * M);
 			GetWorld()->SpawnActor<AAshWraith>(At, FRotator::ZeroRotator);
 		}
 	}
+	const FVector Noble((ash::Sanctuary.P.X + 6.2f) * M, (ash::Sanctuary.P.Y + 7.2f) * M, 0.f); // near the start, right of the way ahead, facing it
+	GetWorld()->SpawnActor<AAshNoble>(Noble + FVector(0.0, 0.0, GroundZ(Noble)), FRotator(0.f, -130.7f, 0.f));
 	if (CVarSound.GetValueOnGameThread() != 0) { Synth->Start(); }
-	Say(TEXT("ЗНАЙДИ ТРЬОХ КОЛОСІВ. ЙДИ ЗА ВОГНЕМ НА КОМПАСІ."), 8.f);
 	UE_LOG(LogTemp, Display, TEXT("[Ash] world built in %.1f s"), FPlatformTime::Seconds() - Start);
 }
 
@@ -270,6 +245,7 @@ void AAshWorld::BuildTerrain()
 			{
 				for (int32 X = 0; X < N; ++X)
 				{
+					if (FMath::Sqrt(FMath::Square(X0 + (X + 0.5f) * Step - ash::Maw.P.X) + FMath::Square(Y0 + (Y + 0.5f) * Step - ash::Maw.P.Y)) < ash::hell::HoleR) { continue; } // the maw of hell
 					const int32 A = Y * (N + 1) + X, B = A + 1, C = A + N + 1, D = C + 1;
 					Tris.Append({A, C, B, B, C, D});
 				}
@@ -415,29 +391,29 @@ void AAshWorld::BuildBoxes()
 	}
 
 	// Shrines at the end of every climb
-	UMaterialInstanceDynamic* Rune = AshU::MakeMaterial(this, TEXT("M_PixelGlow"), RuneBlue);
-	auto AddShrine = [&](const FVector& Floor)
-	{
-		AshU::AddBox(this, GetRootComponent(), Floor + FVector(0.f, 0.f, 90.f), FVector(35.f, 35.f, 180.f), Rune, false);
-		FAshShrine Shrine;
-		Shrine.Location = Floor;
-		Shrine.Light = NewObject<UPointLightComponent>(this);
-		Shrine.Light->SetMobility(EComponentMobility::Movable);
-		Shrine.Light->SetupAttachment(GetRootComponent());
-		Shrine.Light->SetRelativeLocation(Floor + FVector(0.f, 0.f, 230.f));
-		Shrine.Light->SetIntensityUnits(ELightUnits::Candelas);
-		Shrine.Light->SetIntensity(180.f);
-		Shrine.Light->SetLightColor(RuneBlue);
-		Shrine.Light->SetAttenuationRadius(2600.f);
-		Shrine.Light->RegisterComponent();
-		Shrines.Add(Shrine);
-	};
 	AddShrine(FVector(ash::Citadel.P.X * M, ash::Citadel.P.Y * M, ash::FWorld::TowerTop() * M));
 	for (int32 K = 0; K < 3; ++K)
 	{
 		const ash::FBox3 Last = Core.RuinPath(K).back();
 		AddShrine(FVector(Last.C.X, Last.C.Y, Last.Top()) * M);
 	}
+}
+
+void AAshWorld::AddShrine(const FVector& Floor)
+{
+	AshU::AddBox(this, GetRootComponent(), Floor + FVector(0.f, 0.f, 90.f), FVector(35.f, 35.f, 180.f), AshU::MakeMaterial(this, TEXT("M_PixelGlow"), RuneBlue), false);
+	FAshShrine Shrine;
+	Shrine.Location = Floor;
+	Shrine.Light = NewObject<UPointLightComponent>(this);
+	Shrine.Light->SetMobility(EComponentMobility::Movable);
+	Shrine.Light->SetupAttachment(GetRootComponent());
+	Shrine.Light->SetRelativeLocation(Floor + FVector(0.f, 0.f, 230.f));
+	Shrine.Light->SetIntensityUnits(ELightUnits::Candelas);
+	Shrine.Light->SetIntensity(180.f);
+	Shrine.Light->SetLightColor(RuneBlue);
+	Shrine.Light->SetAttenuationRadius(2600.f);
+	Shrine.Light->RegisterComponent();
+	Shrines.Add(Shrine);
 }
 
 // ------------------------------------------------------------------------------------------- grass
@@ -521,15 +497,12 @@ void AAshWorld::Strike(const FVector& Eye, float Bearing)
 void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 {
 	const FVector Eye = Hero->GetActorLocation();
-	bool bFight = false;
-	for (const AAshColossus* C : Colossi) { bFight |= IsValid(C) && C->IsFighting(); }
-
-	// Weather fronts roll over by themselves; a waking colossus always drags a storm in
+	// Weather fronts roll over by themselves
 	const float Front = FMath::Clamp(FMath::Sin(Clock * 0.021f - 0.9f) * 1.6f, 0.f, 1.f);
-	const float Goal = bFight ? 1.f : Slain >= 3 ? 0.f : Front;
-	Storm = FMath::FInterpConstantTo(Storm, Goal, Dt, bFight ? 0.22f : 0.05f);
+	Storm = FMath::FInterpConstantTo(Storm, Front, Dt, 0.05f);
 
-	NextStrike -= Dt * Storm;
+	const float Below = Hell->GetDepth(), Open = 1.f - Below; // moon, rain and lightning do not reach hell
+	NextStrike -= Dt * Storm * Open;
 	if (NextStrike <= 0.f)
 	{
 		NextStrike = FMath::FRandRange(1.6f, 7.f);
@@ -542,16 +515,20 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 	for (int32 I = 0; I < 4; ++I) { if (FlashAge >= Strokes[I]) { F = FMath::Max(F, Power[I] * FMath::Exp(-(FlashAge - Strokes[I]) * (I == 3 ? 5.f : 22.f))); } }
 	if (F < 0.004f) { F = 0.f; }
 
+	F *= Open;
 	Flash->SetIntensity(F * LightningLux);
-	Sun->SetIntensity(FMath::Lerp(SunLux, StormSunLux, Storm));
+	Sun->SetIntensity(FMath::Lerp(SunLux, StormSunLux, Storm) * Open);
+	Sky->SetIntensity(FMath::Lerp(1.9f, 0.12f, Below));
+	Sky->SetLightColor(FMath::Lerp(FLinearColor::White, FLinearColor(1.f, 0.25f, 0.18f), Below));
 	SkyMat->SetScalarParameterValue(TEXT("Storm"), Storm);
 	SkyMat->SetScalarParameterValue(TEXT("Flash"), F);
+	const FVector HellEye = Hero ? Hero->GetActorLocation() : FVector::ZeroVector;
 	const FLinearColor Haze = FMath::Lerp(FLinearColor(0.030f, 0.052f, 0.100f), FLinearColor(0.013f, 0.021f, 0.042f), Storm);
-	Fog->SetFogInscatteringColor(Haze + FLinearColor(0.17f, 0.020f, 0.022f) * F);
-	Fog->SetFogDensity(FMath::Lerp(0.016f, 0.032f, Storm));
+	Fog->SetFogInscatteringColor(FMath::Lerp(Haze + FLinearColor(0.17f, 0.020f, 0.022f) * F, Hell->AirColor(HellEye), Below));
+	Fog->SetFogDensity(FMath::Lerp(FMath::Lerp(0.016f, 0.032f, Storm), 0.045f, Below));
 
-	// It always rains a little, storms bring a downpour; the last colossus takes the rain with it
-	const float Rain = CVarWeather.GetValueOnGameThread() * (Slain >= 3 ? 0.f : FMath::Lerp(0.4f, 1.f, Storm));
+	// It always rains a little, storms bring a downpour
+	const float Rain = CVarWeather.GetValueOnGameThread() * FMath::Lerp(0.4f, 1.f, Storm) * Open;
 	for (UMaterialInstanceDynamic* Mat : {TerrainMat.Get(), WaterMat.Get()})
 	{
 		Mat->SetScalarParameterValue(TEXT("Moon"), 1.f - 0.75f * Storm);
@@ -564,14 +541,17 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 		RainDrift = FMath::VInterpTo(RainDrift, Hero->GetVelocity(), Dt, 6.f);
 		// Only part of the speed counts: at full dash speed the axis of the rain would tip into view, as a round hole in the sky
 		const FVector Lean = RainDrift.GetClampedToMaxSize2D(700.0);
-		const FVector Past = FVector(330.0, 190.0, 0.0) * (0.6 + Storm) - FVector(0.0, 0.0, 2300.0) - FVector(Lean.X, Lean.Y, FMath::Clamp(RainDrift.Z, -400.0, 400.0));
+		const FVector Past = Below > 0.5f ? FVector(35.0, -20.0, 170.0) - Lean * 0.4 // in hell the same streaks are embers that rise
+			: FVector(330.0, 190.0, 0.0) * (0.6 + Storm) - FVector(0.0, 0.0, 2300.0) - FVector(Lean.X, Lean.Y, FMath::Clamp(RainDrift.Z, -400.0, 400.0));
 		RainDrop = FMath::Fmod(RainDrop + static_cast<float>(Past.Size()) * Dt, 300.f * 2048.f);
-		const float Floor = FMath::Max(GroundZ(Eye), ash::WaterZ * M);
+		const float Floor = Below > 0.f ? Hell->BloodZ(Eye) : FMath::Max(GroundZ(Eye), ash::WaterZ * M);
 		MistFloor = MistFloor == 0.f || FMath::Abs(Floor - MistFloor) > 1500.f ? Floor : FMath::FInterpTo(MistFloor, Floor, Dt, 1.5f);
 		PostMat->SetVectorParameterValue(TEXT("Fall"), FLinearColor(-Past.GetSafeNormal()));
 		PostMat->SetScalarParameterValue(TEXT("Drop"), RainDrop);
-		PostMat->SetScalarParameterValue(TEXT("Rain"), Rain);
-		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * (Slain >= 3 ? 0.4f : FMath::Lerp(1.f, 1.5f, Storm)));
+		PostMat->SetScalarParameterValue(TEXT("Rain"), Below > 0.5f ? 0.16f * Below : Rain);
+		PostMat->SetScalarParameterValue(TEXT("Hell"), Below);
+		PostMat->SetVectorParameterValue(TEXT("HellHaze"), Hell->AirColor(HellEye) * 5.5f);
+		PostMat->SetScalarParameterValue(TEXT("Mist"), CVarWeather.GetValueOnGameThread() * FMath::Lerp(1.f, 1.5f, Storm));
 		PostMat->SetScalarParameterValue(TEXT("Floor"), MistFloor);
 		PostMat->SetScalarParameterValue(TEXT("Flash"), F);
 	}
@@ -589,7 +569,7 @@ void AAshWorld::TickWeather(float Dt, const AAshCharacter* Hero)
 		Thunder[I] -= Dt;
 		if (Thunder[I] <= 0.f) { Sfx(ash::ESfx::Thunder, 0.9f); Thunder.RemoveAt(I); }
 	}
-	Synth->SetMood(bFight ? 1.f : 0.f, 0.2f + 0.8f * Storm);
+	Synth->SetMood(0.f, 0.2f + 0.8f * Storm);
 }
 
 void AAshWorld::Tick(float DeltaSeconds)
@@ -601,6 +581,8 @@ void AAshWorld::Tick(float DeltaSeconds)
 
 	AAshCharacter* Hero = Cast<AAshCharacter>(UGameplayStatics::GetPlayerPawn(this, 0));
 	if (!Hero) { return; }
+	Hell->Update(DeltaSeconds, Hero);
+	Dead->Update(DeltaSeconds, Hero->GetActorLocation(), Hell->GetDepth() > 0.5f);
 	TickWeather(DeltaSeconds, Hero);
 
 	const FVector Eye = Hero->GetActorLocation();
@@ -652,7 +634,7 @@ void AAshWorld::TickShots(float Dt, AAshCharacter* Hero)
 	static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("AshShots"));
 	if (!bEnabled || !Hero->GetController()) { return; }
 
-	// Four calm views around the spawn point, the first two again in a storm, then meadow, forest, colossus, wraith,
+	// Four calm views around the spawn point, the first two again in a storm, then meadow, forest, empty arena, wraith,
 	// the lake and a lightning strike over it
 	constexpr int32 Count = 12;
 	constexpr float Warmup = 12.f, Step = 4.f;

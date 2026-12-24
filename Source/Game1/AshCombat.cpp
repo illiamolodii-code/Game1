@@ -1,7 +1,6 @@
 #include "AshCombat.h"
 
 #include "AshCharacter.h"
-#include "AshColossus.h"
 #include "AshFigureMeshes.h"
 #include "AshUtil.h"
 #include "AshWorld.h"
@@ -31,10 +30,9 @@ namespace
 	}
 }
 
-void AshCombat::Damage(AActor* Target, UPrimitiveComponent* Part, float Amount, bool bBlade, const FVector& Push)
+void AshCombat::Damage(AActor* Target, float Amount, const FVector& Push)
 {
-	if (AAshColossus* Colossus = Cast<AAshColossus>(Target)) { Colossus->HitPart(Part, Amount, bBlade); }
-	else if (AAshWraith* Wraith = Cast<AAshWraith>(Target)) { Wraith->Hurt(Amount, Push); }
+	if (AAshWraith* Wraith = Cast<AAshWraith>(Target)) { Wraith->Hurt(Amount, Push); }
 }
 
 // ------------------------------------------------------------------------------------------- bolt
@@ -132,7 +130,6 @@ void AAshProjectile::Launch(AActor* Shooter, EAshShot InKind, const FVector& Fro
 	float Size = 1.f;
 	float Candelas = 40.f, LightRadius = 1200.f;
 	if (InKind == EAshShot::Fireball) { Color = FLinearColor(1.f, 0.38f, 0.07f); Shape = AshFigure::EPart::Orb; Size = 0.42f; Candelas = 700.f; LightRadius = 4500.f; }
-	if (InKind == EAshShot::Hex) { Color = FLinearColor(0.75f, 0.15f, 1.f); Shape = AshFigure::EPart::Orb; Size = 0.95f; Candelas = 900.f; LightRadius = 5000.f; }
 	UMaterialInstanceDynamic* Mat = AshU::MakeMaterial(Shot, TEXT("M_PixelGlow"), Color);
 	Mat->SetScalarParameterValue(TEXT("Power"), 25.f);
 	AshFigure::Attach(Shot, Shot->Body, Shape, FVector::ZeroVector, FVector(Size), false, [Mat](AshFigure::EMat) -> UMaterialInterface* { return Mat; });
@@ -150,25 +147,15 @@ void AAshProjectile::OnHit(UPrimitiveComponent* HitComp, AActor* Other, UPrimiti
 
 	if (Kind == EAshShot::Quarrel)
 	{
-		AshCombat::Damage(Other, OtherComp, 11.f, false, Push);
+		AshCombat::Damage(Other, 11.f, Push);
 	}
 	else
 	{
-		const bool bHostile = Kind == EAshShot::Hex;
-		AAshBolt::Fire(GetWorld(), At + FVector(0.0, 0.0, 20.0), At + Hit.ImpactNormal * 320.0,
-			bHostile ? FLinearColor(0.75f, 0.15f, 1.f) : FLinearColor(1.f, 0.4f, 0.08f), 0.45f, 26.f, 6000.f, 6000.f);
-		if (bHostile)
+		AAshBolt::Fire(GetWorld(), At + FVector(0.0, 0.0, 20.0), At + Hit.ImpactNormal * 320.0, FLinearColor(1.f, 0.4f, 0.08f), 0.45f, 26.f, 6000.f, 6000.f);
+		AshCombat::Damage(Other, 45.f, Push);
+		for (TActorIterator<AAshWraith> It(GetWorld()); It; ++It)
 		{
-			AAshCharacter* Hero = Cast<AAshCharacter>(UGameplayStatics::GetPlayerPawn(this, 0));
-			if (Hero && FVector::Dist(Hero->GetActorLocation(), At) < 420.0) { Hero->Hurt(20.f, (Hero->GetActorLocation() - At).GetSafeNormal() * 700.0); }
-		}
-		else
-		{
-			AshCombat::Damage(Other, OtherComp, 45.f, false, Push);
-			for (TActorIterator<AAshWraith> It(GetWorld()); It; ++It)
-			{
-				if (*It != Other && FVector::Dist(It->GetActorLocation(), At) < 600.0) { It->Hurt(35.f, (It->GetActorLocation() - At).GetSafeNormal() * 900.0); }
-			}
+			if (*It != Other && FVector::Dist(It->GetActorLocation(), At) < 600.0) { It->Hurt(35.f, (It->GetActorLocation() - At).GetSafeNormal() * 900.0); }
 		}
 		if (Ash) { Ash->Sfx(ash::ESfx::Fire); }
 	}

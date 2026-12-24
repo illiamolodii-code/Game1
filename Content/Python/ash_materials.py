@@ -16,7 +16,7 @@ import os
 
 import unreal
 
-VERSION = "29"
+VERSION = "36"
 ROOT = "/Game/Ash"
 ART = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Art", "Textures")
 MEL = unreal.MaterialEditingLibrary
@@ -317,6 +317,33 @@ Occ = lerp(Occ, 1, Pud);
 #else
 Ro = lerp(Ro, Ro * 0.7, Wet);
 #endif
+#if ASH_HELL == 1
+// Living tissue. Zn: 0 = raw and red, 0.5 = sallow fat, 1 = bruised and rotting
+float Zn = saturate(VC.b + Zone);
+float2 Fu = Main + (Big.rg - 0.5) * 160;
+float3 Fibre = Noise.SampleGrad(NoiseSampler, Fu / float2(110, 1100), MainX / float2(110, 1100), MainY / float2(110, 1100)).rgb;   // muscle, runs down the walls
+float3 Spot = Noise.SampleGrad(NoiseSampler, Fu / 620 + 0.37, MainX / 620, MainY / 620).rgb;
+float3 Raw = lerp(lerp(float3(0.34, 0.040, 0.034), float3(0.56, 0.205, 0.150), smoothstep(0.05, 0.5, Zn)), float3(0.135, 0.050, 0.125), smoothstep(0.55, 0.95, Zn));
+float Grain = dot(Alb, float3(0.3, 0.6, 0.1));
+Col = Color.rgb * Raw * lerp(0.75, 1.2, saturate(Grain * 0.5)) * lerp(0.55, 1.35, smoothstep(0.3, 0.7, Fibre.r)) * lerp(0.7, 1.15, VC.g) * (0.75 + 0.5 * Big.r);
+float Lard = smoothstep(0.52, 0.72, Fibre.g) * (1 - smoothstep(0.6, 0.9, Zn));                 // marbled with fat
+Col = lerp(Col, Color.rgb * float3(0.62, 0.40, 0.27), Lard * lerp(0.7, 0.3, saturate(Zn * 2)));
+float Sore = smoothstep(0.66, 0.76, Spot.r), Rim = smoothstep(0.58, 0.66, Spot.r) * (1 - Sore);  // sores with a swollen rim
+Col = lerp(Col, Color.rgb * float3(0.55, 0.30, 0.17), Rim * 0.6);
+Col = lerp(Col, Color.rgb * float3(0.120, 0.006, 0.012), Sore * 0.9);
+float2 Vs = Main / 900 + (Spot.rg - 0.5) * 0.07;
+float Vn = min(abs(Noise.SampleGrad(NoiseSampler, Vs, MainX / 900, MainY / 900).g - 0.5), abs(Noise.SampleGrad(NoiseSampler, Vs * 2.3 + 0.4, MainX / 390, MainY / 390).r - 0.5) * 1.6);
+float Vein = (1 - smoothstep(0.004, 0.026, Vn)) * Veins * (1 - Sore);
+Col = lerp(Col, Color.rgb * lerp(float3(0.10, 0.008, 0.045), float3(0.030, 0.035, 0.085), Zn), Vein * 0.8);
+Col *= lerp(0.10, 1, smoothstep(0.0, 0.75, VC.r));
+// The beat travels through the walls away from the heart, 45 m per beat
+float Ph = frac(Phase - distance(WP, HeartAt.xyz) / 4500 + 8);
+float Beat = exp(-pow((Ph - 0.10) / 0.06, 2)) + 0.65 * exp(-pow((Ph - 0.34) / 0.07, 2));
+Ro = lerp(Ro, 0.16, max(Vein, Sore) * 0.8);
+OutGlow = Col * Ambient.rgb * (0.3 + 0.7 * Occ) * (0.75 + 0.5 * Big.b + 0.35 * Beat) + Vein * Beat * Occ * lerp(float3(0.20, 0.012, 0.007), float3(0.07, 0.015, 0.12), Zn);
+#elif ASH_HELL == 2
+OutGlow = Col * Ambient.rgb * (0.25 + 0.75 * Occ);   // no sky light here, a little light of its own instead
+#endif
 OutRough = clamp(Ro, 0.03, 1);
 OutNormal = normalize(N + Off * BUMP);
 OutAO = Occ;
@@ -324,12 +351,12 @@ return min(Col, 0.85);
 """
 
 
-def surface(name, tex, color, rough, tile, texels=64, bump=1.0, big=2600, local=0, puddles=0, wet=0.4, brick=False, baked=True, metal=False):
+def surface(name, tex, color, rough, tile, texels=64, bump=1.0, big=2600, local=0, puddles=0, wet=0.4, brick=False, baked=True, metal=False, hell=None):
     avg = averages()[tex]
     g = Graph(name, tangent_space_normal=False)
-    head = f"#define ASH_BRICK {int(brick)}\n#define ASH_BAKED {int(baked)}\n#define ASH_METAL {int(metal)}\n"
+    head = f"#define ASH_BRICK {int(brick)}\n#define ASH_BAKED {int(baked)}\n#define ASH_METAL {int(metal)}\n#define ASH_HELL {0 if not hell else 1 if hell[1] else 2}\n"
     code = head + SURFACE.replace("AVG_A", f3(avg)).replace("AVG_R", "%.4f" % avg[3]).replace("BUMP", "%.2f" % bump) \
-        .replace("BIG", "%.1f" % big) + "\n#undef ASH_BRICK\n#undef ASH_BAKED\n#undef ASH_METAL\n"
+        .replace("BIG", "%.1f" % big) + "\n#undef ASH_BRICK\n#undef ASH_BAKED\n#undef ASH_METAL\n#undef ASH_HELL\n"
     pins = dict(g.set3(tex, "T"), Noise=g.tex("T_Noise"), WP=g.world_pos(), LP=g.local_pos(), WN=g.normal(), VC=g.vcol(),
                 Color=g.vec("Color", *color), LocalScale=g.vec("LocalScale", 1, 1, 1), UseLocal=g.num("UseLocal", local),
                 Rough=g.num("Rough", rough), Tile=g.num("Tile", tile), Texels=g.num("Texels", texels), Wet=g.num("Wet", wet))
@@ -337,7 +364,29 @@ def surface(name, tex, color, rough, tile, texels=64, bump=1.0, big=2600, local=
         pins["Brick"] = g.num("Brick", 0)
     if not metal:
         pins["Puddles"] = g.num("Puddles", puddles)
-    g.hlsl(MP.MP_BASE_COLOR, F3, code, SURFACE_OUT, **pins)
+    out = list(SURFACE_OUT)
+    if hell:  # hell = (ambient colour, veins); no veins = dead matter that only gets some light of its own
+        out.append((MP.MP_EMISSIVE_COLOR, F3, "OutGlow"))
+        pins["Ambient"] = g.vec("Ambient", *hell[0])
+    if hell and hell[1]:
+        heart, phase = g.vec("HeartAt", 0, 0, 0), g.num("Phase", 0)
+        pins.update(Veins=g.num("Veins", hell[1]), Zone=g.num("Zone", 0), HeartAt=heart, Phase=phase)
+        g.hlsl(MP.MP_WORLD_POSITION_OFFSET, F3, """
+float3 N = normalize(WN);
+float Ph = frac(Phase - distance(WP, HeartAt.xyz) / 4500 + 8);
+float Beat = exp(-pow((Ph - 0.10) / 0.06, 2)) + 0.65 * exp(-pow((Ph - 0.34) / 0.07, 2));
+float3 Move = N * (sin(T * 1.5 + dot(WP, float3(0.0031, 0.0023, 0.0040))) * Breathe + Beat * Throb) * (1 - 0.92 * smoothstep(0.35, 0.75, N.z));   // floors stay where the feet are
+float Free = 1 - Parameters.VertexColor.a;
+Free *= Free;
+float3 To = Eye - WP;
+float Far = length(To);
+Move *= smoothstep(120, 450, Far);   // walls never swell into the eyes
+float A = T * 1.4 + dot(WP, float3(0.021, 0.017, 0.013)) * 0.35;
+Move += float3(sin(A), cos(A * 0.83 + 1), sin(A * 1.31 + 2) * 0.6) * Sway * Free;
+Move += To / max(Far, 1) * min(Reach, Far * 0.5) * Free * smoothstep(950, 250, Far) * (0.8 + 0.2 * sin(T * 9 + WP.x));
+return Move;""", WP=g.world_pos(), WN=g.normal(), T=g.time(), Breathe=g.num("Breathe", 0), Throb=g.num("Throb", 0), Sway=g.num("Sway", 0), Reach=g.num("Reach", 0),
+               HeartAt=heart, Phase=phase, Eye=g.node(unreal.MaterialExpressionTruncateLWC, g.node(unreal.MaterialExpressionCameraPositionWS)))
+    g.hlsl(MP.MP_BASE_COLOR, F3, code, out, **pins)
     if metal:
         MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=1.0), "", MP.MP_METALLIC)
     g.done()
@@ -546,7 +595,7 @@ float Md = saturate(dot(Mr, float3(0.828, 0.386, 0.407)));
 float Dim = lerp(1, 0.16, smoothstep(0.955, 0.985, Md));   // the mirror goes dull where the bright moon of the sky would show
 OutMetal = 1;
 OutGlow = step(0.5, WN.z) * (Moon * (pow(Md, 60) * 0.02 + pow(Md, 10) * 0.035) * float3(1, 0.035, 0.02)
-                + (0.105 + 0.070 * pow(1 - saturate(Mr.z), 3)) * float3(1, 0.02, 0.025)
+                + (0.105 + 0.070 * pow(1 - saturate(Mr.z), 3)) * Color.rgb / 0.62
                 + Flash * (0.10 + 0.5 * pow(Md, 6)) * float3(1, 0.06, 0.04));
 return Color.rgb * Dim;
 """, [(MP.MP_NORMAL, F3, "OutNormal"), (MP.MP_ROUGHNESS, F1, "OutRough"), (MP.MP_EMISSIVE_COLOR, F3, "OutGlow"),
@@ -572,41 +621,76 @@ return C * Power * (0.5 + 0.65 * F) * (0.65 + 0.55 * Core);
 
 def sky():
     g = Graph("M_PixelSky", usage=False, two_sided=True, shading_model=unreal.MaterialShadingModel.MSM_UNLIT, is_sky=True)
-    # Five noise reads: a warped cloud layer, its detail, and one step towards the sun for light and shade
+    # Clouds with real volume: a march through a slab of cumulus, with a second short march towards the moon at every
+    # step. That is a lot of noise reads, but only 240 rows of pixels ask for them.
     g.hlsl(MP.MP_EMISSIVE_COLOR, F3, """
+struct FCloud {
+  // K = height in the slab, 0..1. Wide masses first, towers where they are thick, then edges eaten away by finer noise
+  float D(Texture2D N, SamplerState S, float2 P, float K, float2 Dr, float Storm, float Fine) {
+    float2 W = N.SampleLevel(S, P * 0.41 + Dr * 0.00035, 0).rg - 0.5;
+    float2 Q = P + W * 0.17 + Dr * 0.0009;
+    float2 A = N.SampleLevel(S, Q, 0).rg;
+    float C = A.r * 0.55 + A.g * 0.45;
+    float Shape = C - lerp(0.455, 0.35, Storm) - 0.24 * K * K - 0.10 * saturate(1 - K * 7);
+    if (Fine > 0.5 && Shape > -0.12) {
+      float3 E = N.SampleLevel(S, Q * 4.3 + K * float2(0.21, 0.13) - Dr * 0.0012, 0).rgb;
+      float F = N.SampleLevel(S, Q * 13.0 + K * float2(0.53, -0.37) + Dr * 0.002, 0).g;
+      Shape += (E.g - 0.5) * 0.30 + (F - 0.5) * 0.12;
+    }
+    return saturate(Shape * 7);
+  }
+} Cl;
 float3 D = -V;
 float Z = max(D.z, 0);
-float2 P = floor(D.xy / (Z + 0.16) * 0.115 * 260) / 260, Dr = float2(0.86, 0.5) * T;
-float2 S = normalize(SunDir.xy) * 0.030;
-float3 W = Noise.Sample(NoiseSampler, P * 0.41 + Dr * 0.00035).rgb;
-float2 Q = P + (W.rg - 0.5) * 0.17 + Dr * 0.0009;
-float2 A0 = Noise.Sample(NoiseSampler, Q).rg, A1 = Noise.Sample(NoiseSampler, Q + S).rg;
-float3 Dt = Noise.Sample(NoiseSampler, Q * 3.7 - Dr * 0.0012).rgb;
-float3 Dt2 = Noise.Sample(NoiseSampler, Q * 11.0 + Dr * 0.002).rgb;
-float Fine = (Dt.g - 0.5) * 0.30 + (Dt2.r - 0.5) * 0.11;
-float C0 = A0.r * 0.55 + A0.g * 0.45 + (W.b - 0.5) * 0.2, C1 = A1.r * 0.55 + A1.g * 0.45 + (W.b - 0.5) * 0.2;
-float Thick = smoothstep(0.24, 0.64, C0 + Fine);
-Thick = floor(Thick * 6 + 0.5) / 6;
-float Lit = floor(saturate(0.52 + (C0 - C1) * 5.5 + Fine * 1.5 - (C0 - 0.5) * 0.7) * 6 + 0.5) / 6;               // thinner towards the sun = bright side
-// The blood moon: a giant red disc in square texels, clouds drift across it
+float2 Dr = float2(0.86, 0.5) * T;
 float3 Mz = normalize(SunDir.xyz), Mx = normalize(cross(float3(0, 0, 1), Mz)), My = cross(Mz, Mx);
-float2 Mp = (floor(float2(dot(D, Mx), dot(D, My)) / 0.155 * 44) + 0.5) / 44;
-float Front = step(0, dot(D, Mz)), Mr = length(Mp);
+float2 Mp = (floor(float2(dot(D, Mx), dot(D, My)) / 0.155 * 44) + 0.5) / 44;   // the blood moon in square texels
+float Front = step(0, dot(D, Mz)), Mr = length(Mp), Near = saturate(dot(D, Mz));
 float Seas = Noise.SampleLevel(NoiseSampler, Mp * 0.22 + 0.31, 0).r;
 float Disc = Front * step(Mr, 1) * lerp(0.55, 1.0, floor(smoothstep(0.35, 0.62, Seas) * 4 + 0.5) / 4) * (1 - 0.3 * Mr * Mr);
-float Halo = pow(saturate(dot(D, Mz)), 34), Sun = pow(saturate(dot(D, Mz)), 7);
+float Halo = pow(Near, 34), Sun = pow(Near, 7);
+
+const float B4[16] = {0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5};
+uint2 Px = (uint2)Parameters.SvPosition.xy & 3;
+float Dot = (B4[Px.y * 4 + Px.x] + 0.5) / 16;
+float Tr = 1; float3 Glow = 0;
+[branch] if (D.z > 0.004) {
+  const int Num = 14;
+  float2 Way = D.xy / (Z + 0.13) * 0.115;
+  float Ds = 1.0 / Num / (0.35 + Z) * 5.0;
+  for (int i = 0; i < Num; i++) {
+    float K = (i + Dot) / Num;
+    float2 P = Way * (1 + 0.55 * K);
+    float Dn = Cl.D(Noise, NoiseSampler, P, K, Dr, Storm, 1);
+    [branch] if (Dn > 0.01) {
+      float2 Ls = Mz.xy / Mz.z * 0.55 * 0.115;
+      float Sh = Cl.D(Noise, NoiseSampler, P + Ls * 0.14, K + 0.14, Dr, Storm, 1) + Cl.D(Noise, NoiseSampler, P + Ls * 0.36, K + 0.36, Dr, Storm, 0) * 1.6;
+      float Lit = exp(-Sh * 1.5);
+      float Powder = 1 - 0.55 * exp(-Dn * 3);
+      float3 Moonlit = float3(0.200, 0.290, 0.460) + (pow(Near, 5) * 0.55 + pow(Near, 22) * 1.9) * float3(1.0, 0.085, 0.070);  // red edges around the moon
+      float3 Body = lerp(float3(0.010, 0.016, 0.038), float3(0.040, 0.060, 0.115), K);
+      float3 Li = Body + Moonlit * Lit * Powder * lerp(1, 0.16, Storm);
+      Li = lerp(Li, Li * float3(0.42, 0.44, 0.5), Storm);
+      Li += Flash * float3(1.25, 0.10, 0.09) * (0.25 + 1.6 * Dn * (1 - K)) * 1.3;   // lit from inside
+      float A = 1 - exp(-Dn * Ds * 1.25);
+      Glow += Tr * A * Li;
+      Tr *= 1 - A;
+      if (Tr < 0.02) { break; }
+    }
+  }
+}
+float Thick = 1 - Tr;
 float2 Sc = floor(D.xy / (Z + 0.35) * 170);
 float Hash = frac(sin(dot(Sc, float2(12.9898, 78.233))) * 43758.5453);
-float Star = step(0.9965, Hash) * (0.35 + 0.65 * frac(Hash * 7919)) * smoothstep(0.08, 0.3, Z) * (1 - Front * step(Mr, 1.05));
-float3 Veil = lerp(float3(0.050, 0.088, 0.175), float3(0.014, 0.026, 0.066), saturate(Z * 1.6)) * (0.86 + Fine * 1.6 + (C0 - 0.4) * 0.5);  // the thin haze between clouds
-float3 Calm = lerp(Veil, lerp(float3(0.012, 0.020, 0.046), float3(0.135, 0.205, 0.345), Lit), Thick * 0.9);
-Calm += Star * (1 - Thick) * float3(0.55, 0.68, 0.95);
-Calm += (Sun * float3(0.060, 0.045, 0.095) + Halo * float3(0.42, 0.025, 0.030)) * (1 - Thick * 0.4);
-float MoonMask = Front * step(Mr, 1) * (1 - Thick * 0.45);
-float3 Dark = lerp(float3(0.022, 0.034, 0.066), lerp(float3(0.004, 0.007, 0.015), float3(0.034, 0.050, 0.088), Lit), saturate(Thick * 0.95 + 0.1));
+float Star = step(0.9965, Hash) * (0.35 + 0.65 * frac(Hash * 7919)) * smoothstep(0.08, 0.3, Z) * (1 - Front * step(Mr, 1.05)) * (1 - Storm);
+float High = Noise.SampleLevel(NoiseSampler, D.xy / (Z + 0.3) * float2(0.05, 0.16) + Dr * 0.0004, 0).b;   // thin high streaks behind
+float3 Back = lerp(float3(0.050, 0.088, 0.175), float3(0.011, 0.021, 0.056), saturate(Z * 1.6)) * lerp(1, 0.35, Storm);
+Back += smoothstep(0.5, 0.75, High) * (float3(0.020, 0.032, 0.060) + Sun * float3(0.16, 0.012, 0.014)) + Star * float3(0.55, 0.68, 0.95);
+Back += (Sun * float3(0.060, 0.030, 0.070) + Halo * float3(0.42, 0.025, 0.030)) * (1 - 0.7 * Storm);
+float MoonMask = Front * step(Mr, 1) * (1 - Thick * 0.5);
 float3 Horizon = lerp(float3(0.085, 0.140, 0.250), float3(0.018, 0.028, 0.052), Storm);
-float3 Col = lerp(lerp(Calm, Dark, Storm), Horizon, exp(-Z * 7.5) * 0.92);
-Col += Flash * float3(1.25, 0.10, 0.09) * (0.10 + 1.1 * Lit * Thick) * 1.5;   // clouds lit from inside
+float3 Col = lerp(Back * Tr + Glow, Horizon, exp(-Z * 7.5) * 0.92);
+Col += Flash * float3(1.25, 0.10, 0.09) * 0.12;
 Col = lerp(Col, float3(1.9, 0.045, 0.02) * Disc, MoonMask * (1 - 0.85 * Storm) * (1 - 0.6 * Flash));   // last, so that no blue haze turns it pink
 return Col * Bright;
 """, Noise=g.tex("T_Noise"), V=g.node(unreal.MaterialExpressionCameraVectorWS), T=g.time(), SunDir=g.vec("SunDir", 0.828, 0.386, 0.407),
@@ -643,10 +727,11 @@ for (int i = 0; i < 8; i++) {
 }
 float Veil = 1 - exp(-Thick * Seg * Mist / 2000);
 float3 Haze = float3(0.25, 0.33, 0.47) + pow(saturate(dot(V, float3(0.828, 0.386, 0.407))), 8) * float3(0.16, 0.0, 0.0) + Flash * float3(0.5, 0.03, 0.03);
+Haze = lerp(Haze, HellHaze, Hell);
 C = lerp(C, Haze, Veil * 0.8);
 float L = dot(C, float3(0.3, 0.59, 0.11));
 float Warm = saturate((C.r - C.b) * 4 - 0.35);
-float3 G = lerp(L, C, lerp(0.72, 1.1, Warm)) * lerp(lerp(float3(0.74, 0.94, 1.36), float3(0.95, 1.0, 1.08), smoothstep(0.02, 0.7, L)), 1, Warm);
+float3 G = lerp(L, C, lerp(0.72, 1.1, Warm)) * lerp(lerp(lerp(float3(0.74, 0.94, 1.36), float3(1.25, 0.86, 0.80), Hell), float3(0.95, 1.0, 1.08), smoothstep(0.02, 0.7, L)), 1, Warm);
 G = lerp(G, G * G * (3 - 2 * G), 0.4);      // deep shadows, bright light
 C = lerp(C, G, Grade);
 // Rain: streaks on four cylinders around the eye. Their axis is the way the drops fly past the player, so running
@@ -660,17 +745,17 @@ for (int k = 0; k < 4; k++) {
   float Cv = (Hh / Rr * R + Drop) / 300 + Hc * 31, Vi = floor(Cv);
   float Hd = frac(sin(Vi * 39.346 + Ci * 11.135 + k * 7.7) * 24634.6345);
   float Wide = Cols / (6.2832 * Rr * Focal) * (k == 0 ? 1.6 : 1);
-  float On = step(Hd, 0.75 * Rain) * step(abs(frac(Cu) - 0.2 - 0.6 * frac(Hd * 57.3)), Wide * 0.5) * step(frac(Cv), 0.16 + 0.05 * k);
+  float On = step(Hd, 0.75 * Rain) * step(abs(frac(Cu) - 0.2 - 0.6 * frac(Hd * 57.3)), Wide * 0.5) * step(frac(Cv), (0.16 + 0.05 * k) * lerp(1, 0.12, Hell));
   Wash += On * step(R / Rr * Fwd, Deep) * (0.24 - 0.045 * k);
 }
-C += Wash * smoothstep(0.06, 0.3, Rr) * lerp(float3(0.62, 0.78, 1.0), float3(1.6, 0.35, 0.3), Flash);
+C += Wash * smoothstep(0.06, 0.3, Rr) * lerp(lerp(float3(0.62, 0.78, 1.0), float3(1.6, 0.35, 0.3), Flash), float3(3.2, 1.1, 0.25), Hell);
 // A small palette with an ordered 4x4 dither, like an old 15-bit frame buffer
 float D = Dot - 0.5;
 return saturate(floor(C * Levels + 0.5 + D * Dither) / Levels);
 """, Scene=(scene, "Color"), Depth=(depth, "Color"), Noise=g.tex("T_Noise"), T=g.time(),
            Cam=g.node(unreal.MaterialExpressionTruncateLWC, g.node(unreal.MaterialExpressionCameraPositionWS)),
            Fall=g.vec("Fall", 0, 0, 1), Drop=g.num("Drop", 0),
-           Rain=g.num("Rain", 0), Mist=g.num("Mist", 0), Floor=g.num("Floor", 0), Flash=g.num("Flash", 0), Grade=g.num("Grade", 1), Levels=g.num("Levels", 28), Dither=g.num("Dither", 0.85))
+           Rain=g.num("Rain", 0), Mist=g.num("Mist", 0), Hell=g.num("Hell", 0), HellHaze=g.vec("HellHaze", 0.28, 0.04, 0.03), Floor=g.num("Floor", 0), Flash=g.num("Flash", 0), Grade=g.num("Grade", 1), Levels=g.num("Levels", 28), Dither=g.num("Dither", 0.85))
     g.done()
 
 
@@ -682,6 +767,10 @@ ALL = {
     "M_Metal": lambda: surface("M_Metal", "Metal", (0.33, 0.33, 0.335), 0.34, 60, texels=72, big=310, local=1, wet=0, metal=True),
     "M_Leather": lambda: surface("M_Leather", "Leather", (0.085, 0.05, 0.03), 0.6, 30, texels=40, big=310, local=1, wet=0),
     "M_Wood": lambda: surface("M_Wood", "Wood", (0.16, 0.11, 0.065), 0.7, 60, texels=72, big=310, local=1, wet=0),
+    "M_Flesh": lambda: surface("M_Flesh", "Leather", (1, 1, 1), 0.42, 380, texels=64, bump=1.5, wet=0.85, hell=((0.40, 0.27, 0.24), 1.0)),
+    "M_Bone": lambda: surface("M_Bone", "Rock", (0.46, 0.35, 0.22), 0.6, 240, texels=64, bump=0.9, wet=0.35, hell=((0.16, 0.055, 0.04), 0.0)),
+    "M_Tooth": lambda: surface("M_Tooth", "Leather", (0.80, 0.66, 0.43), 0.2, 150, texels=48, bump=0.35, wet=0.7, hell=((0.34, 0.26, 0.18), 0.0)),
+    "M_Dead": lambda: surface("M_Dead", "Leather", (1, 1, 1), 0.5, 110, texels=48, bump=0.8, wet=0.35, baked=False, hell=((0.24, 0.28, 0.38), 0.0)),
     "M_Ground": ground, "M_Leaf": leaf, "M_PixelGrass": grass, "M_PixelWater": water, "M_PixelGlow": glow, "M_PixelSky": sky,
     "M_PixelPost": post}
 

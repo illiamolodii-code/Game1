@@ -1,4 +1,5 @@
 // g++ -std=c++20 -O2 Tests/core_tests.cpp -o /tmp/ash_tests && /tmp/ash_tests
+#include "../Source/Game1/Core/AshDeadCore.h"
 #include "../Source/Game1/Core/AshSynthCore.h"
 #include "../Source/Game1/Core/AshWorldCore.h"
 #include <cstdio>
@@ -59,6 +60,57 @@ int main()
 	for (const auto& D : B) { Deep = std::max(Deep, D.Top() - W.Height(D.C.X, D.C.Y)); }
 	CHECK(Deep > 20, "canyon under bridge only %.1f", Deep);
 	std::printf("bridge ends %.2f / %.2f m above ground, %.0f m drop\n", A0, A1, Deep);
+	{
+		size_t Near = 0, Far = 0;
+		for (int K = 0; K < dead::NumPoses; ++K) { const size_t A = dead::Corpse(K, .045f).I.size() / 3, B = dead::Corpse(K, .095f).I.size() / 3; CHECK(A > 800 && B > 150, "corpse %d is empty", K); Near += A; Far += B; }
+		int Num = 0; V2 P; float Roll;
+		for (int Y = -84; Y < 84; ++Y) { for (int X = -84; X < 84; ++X) { Num += W.DeadIn(X, Y, P, Roll) && W.DeadFits(P); } }
+		for (const V2& H : HeapsAt) { float T; CHECK(Dist(H, LakeP) > LakeR + 10 && W.Normal(H.X, H.Y).Z > .85f && W.Canyon(H) < .05f, "heap at %.0f %.0f stands badly", H.X, H.Y); for (const FRoad& R : Roads) { CHECK(SegDist(H, R.A, R.B, T) > 7.f || Dist(H, Arenas[0].P) < 90 || Dist(H, Arenas[1].P) < 90 || Dist(H, Arenas[2].P) < 90, "heap at %.0f %.0f blocks a road", H.X, H.Y); } }
+		std::printf("dead: %d single bodies, %zu heaps; %zu / %zu triangles per body, vulture %zu, mound %zu\n", Num, std::size(HeapsAt), Near / dead::NumPoses, Far / dead::NumPoses, dead::Vulture(false).I.size() / 3, dead::Mound(1).I.size() / 3);
+	}
+	// hell: a free, walkable way from the foot of the shaft to the exit, well below the terrain, for any seed
+	for (uint32_t S : {1337u, 1u, 2u, 3u})
+	{
+		const FHell L(S);
+		const FWorld Q(S);
+		float Steepest = 0, Low = 1e9f, High = -1e9f, Head = 1e9f;
+		V3 Prev{0, 0, 1e9f};
+		for (size_t K = 0; K + 1 < std::size(hell::Way); ++K)
+		{
+			const V3 A = hell::Way[K], B = hell::Way[K + 1];
+			const float D = Len(B - A);
+			for (float T = 0; T <= D; T += 1.f)
+			{
+				const V3 P = A + (B - A) * (T / D);
+				V3 F, C;
+				CHECK(L.AirLocal(P + V3{0, 0, 2.f}) < 0, "seed %u: way blocked at %.0f %.0f", S, P.X, P.Y);
+				if (!L.Hit(P + V3{0, 0, 2.f}, {0, 0, -1}, 8.f, F)) { CHECK(false, "seed %u: no floor at %.0f %.0f", S, P.X, P.Y); continue; }
+				if (K > 0 && L.Hit(F + V3{0, 0, 1.f}, {0, 0, 1}, 80.f, C)) { Head = std::min(Head, C.Z - F.Z); }
+				if (Prev.Z < 1e8f) { const float Run = std::hypot(F.X - Prev.X, F.Y - Prev.Y); if (Run > 0.5f && std::fabs(F.Z - Prev.Z) / Run > 0.8f) { std::printf("  steep at %.0f %.0f: %.1f to %.1f\n", F.X, F.Y, Prev.Z, F.Z); } if (Run > 0.5f) { Steepest = std::max(Steepest, std::fabs(F.Z - Prev.Z) / Run); } }
+				Prev = F;
+			}
+		}
+		CHECK(Steepest < 1.0f, "seed %u: way through hell too steep: %.2f", S, Steepest);
+		CHECK(Head > 3.2f, "seed %u: way through hell only %.1f m high", S, Head);
+		for (float Z = 10; Z < Maw.H - hell::Deep + 5; Z += 1.f) { CHECK(L.AirLocal({0, 0, Z}) < -2.f, "seed %u: shaft blocked at %.0f", S, Z); }
+		for (float X = -40; X < 210; X += 3) { for (float Y = -140; Y < 70; Y += 3) { Low = std::min(Low, Q.Height(L.O.X + X, L.O.Y + Y)); } }
+		if (S == 1337u)
+		{
+			size_t Tris = 0, Pieces = 0, Bone = 0;
+			L.Walls([&](const FHellMesh& M) { Tris += M.I.size() / 3; ++Pieces; for (int32_t V : M.I) { const V3 P = M.P[V]; if (std::hypot(P.X - L.O.X, P.Y - L.O.Y) > 30) { High = std::max(High, P.Z); } } });
+			for (const FHellMesh& M : L.Bones()) { Bone += M.I.size() / 3; }
+			CHECK(Low - High > 8, "hell ceiling %.1f touches terrain %.1f", High, Low);
+			size_t Growths = 0;
+			for (int K = 0; K < 5; ++K) { const auto G = L.Grown(static_cast<FHell::EGrowth>(K)); CHECK(G.size() > 9, "growth %d: only %zu", K, G.size()); Growths += G.size(); }
+			FHellMesh Gum, Teeth;
+			L.Grins(Gum, Teeth);
+			CHECK(Teeth.I.size() / 3 > 6000 && Gum.I.size() / 3 > 12000, "few grins and scars: %zu %zu", Teeth.I.size() / 3, Gum.I.size() / 3);
+			for (const V3& P : Teeth.P) { const V3 Q = P - L.O; if (Q.Z < 1.8f + hell::Nave.C.Z && FHell::FromWay(Q) < 1.2f) { CHECK(false, "a tooth stands in the way at %.0f %.0f %.0f", Q.X, Q.Y, Q.Z); break; } }
+			std::printf("hell: %zu gum and scar triangles, %zu teeth\n", Gum.I.size() / 3, Teeth.I.size() / 3);
+			std::printf("hell: %zu wall triangles in %zu pieces, %zu of bone, %zu sinew, %zu growths, %zu skulls; roof %.0f under ground %.0f\n", Tris, Pieces, Bone, L.Sinews().I.size() / 3, Growths, L.Heaps().size(), High, Low);
+		}
+		std::printf("hell seed %u: steepest %.2f, lowest roof %.1f m\n", S, Steepest, Head);
+	}
 	// roads walkable (character walks up to 50 deg), canyon has a walkable way out
 	for (const FRoad& R : Roads)
 	{
@@ -73,7 +125,7 @@ int main()
 	float Steep = 1;
 	for (float T = 0.5f; T <= 1; T += 0.002f) { Steep = std::min(Steep, W.Normal(Mix(CanyonA.X, CanyonB.X, T), Mix(CanyonA.Y, CanyonB.Y, T)).Z); }
 	CHECK(Steep > 0.72f, "canyon exit steep %.2f", Steep);
-	// arenas flat enough for a colossus
+	// arenas flat enough for a boss
 	for (const auto& L : Arenas) { for (int I = 0; I < 60; ++I) { CHECK(std::fabs(W.Height(L.P.X + L.R * 0.9f * std::cos(I * .1f), L.P.Y + L.R * 0.9f * std::sin(I * .1f)) - L.H) < 1, "arena not flat"); } }
 	// peaks are the skyline from the spawn
 	CHECK(W.Height(Peaks[0].P.X, Peaks[0].P.Y) > 500, "peak");

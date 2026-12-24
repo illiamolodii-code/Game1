@@ -951,247 +951,6 @@ namespace
 		}
 	}
 
-	// --------------------------------------------------------------------------------------- giant
-	// The masses follow the collision boxes of AAshColossus: keep both in step.
-	// Every joint is a boulder on both sides of it, larger than the limb, so that no pose opens a gap.
-	void Pelvis(FSculpt& S)
-	{
-		FCarving B;
-		B.Shift = 1.3;
-		B.Slab(FFrame(FVector(0, 0, 60)), FVector(245, 372, 165), 130, 60);
-		B.Boulder(FFrame(FVector(0, 0, 215)), FVector(265, 370, 175), 90); // waist
-		for (const double Y : {-1.0, 1.0}) { B.Boulder(FFrame(FVector(0, Y * 250, 5)), FVector(222, 200, 215), 90); }
-		B.Slab(Leaning(FVector(0, 0, 186), 1.5, -1, 0), FVector(306, 446, 38), 26, 45); // ledge to rest on
-		B.Boulder(FFrame(FVector(130, 20, -70)), FVector(130, 130, 150), 80);
-		B.Slab(Leaning(FVector(260, -330, 190), 0, 0, 40), FVector(70, 130, 70), 10, 20, true); // the ledge has broken away here
-		Skin(S, B, FVector(-380, -530, -300), FVector(390, 530, 460), 27, 1500);
-		S.GrowMoss(170, 0.62);
-		Fringe(S, B, FVector(600, -300, 150), FVector(600, 400, 150), FVector(-1, 0, 0), 15, 230, 29);
-		Fringe(S, B, FVector(-600, -400, 150), FVector(-600, 400, 150), FVector(1, 0, 0), 15, 230, 29);
-		for (const double Y : {-1.0, 1.0}) { Fringe(S, B, FVector(-230, Y * 700, 150), FVector(230, Y * 700, 150), FVector(0, -Y, 0), 8, 220, 29); }
-	}
-
-	void Torso(FSculpt& S)
-	{
-		FCarving B;
-		B.Plates = 215;
-		B.Split = 30;
-		B.Strata = 12;
-		B.Layer = 135;
-		B.Shift = 4.6;
-		B.Limb(FVector(-15, 0, -30), 275, FVector(-20, 0, 330), 270, 40);
-		B.Slab(FFrame(FVector(-20, 0, 220)), FVector(225, 335, 240), 150, 90);
-		B.Slab(FFrame(FVector(0, 0, 675)), FVector(305, 480, 270), 170, 140);
-		B.Boulder(Leaning(FVector(170, -215, 700), 0, -8, -12), FVector(185, 275, 205), 60); // breast, uneven
-		B.Boulder(Leaning(FVector(165, 235, 720), 0, -8, 14), FVector(190, 265, 185), 60);
-		B.Boulder(FFrame(FVector(-150, 0, 930)), FVector(235, 400, 200), 120);                 // hunched back
-		B.Limb(FVector(-40, 0, 960), 190, FVector(80, 0, 1050), 165, 80);                       // neck
-		// Shoulders: the one at +Y carries a slab of the old cliff
-		B.Limb(FVector(-10, -380, 820), 225, FVector(-5, -640, 860), 205, 110);
-		B.Limb(FVector(-10, 380, 830), 240, FVector(-5, 640, 865), 225, 110);
-		B.Slab(Leaning(FVector(-30, 560, 960), -10, 7, 9), FVector(240, 260, 120), 85, 60);
-		B.Slab(Leaning(FVector(-110, 370, 1020), -22, 6, -14), FVector(150, 150, 95), 40, 40);
-		for (int32 I = 0; I < 4; ++I) { B.Slab(Leaning(FVector(-322, 6 * (I % 2), 170 + 210 * I), 4 * (I % 2) - 2, 3, 0), FVector(82, 68, 46), 16, 40); } // spine: steps for the climb
-		B.Slab(FFrame(FVector(-455, 210, 640)), FVector(108, 125, 125), 10, 20, true); // seat of the sigil
-		// What the ages took away
-		B.Slab(Leaning(FVector(200, -510, 520), 28, 10, 30), FVector(190, 130, 130), 12, 24, true);
-		B.Slab(Leaning(FVector(290, 300, 380), -14, 0, 20), FVector(110, 150, 60), 10, 24, true);
-		// A cleft over the heart that still burns
-		const double Path[11][2] = {{52, 588}, {30, 622}, {38, 664}, {6, 690}, {2, 742}, {-14, 768}, {4, 800}, {-3, 846}, {14, 868}, {64, 700}, {-52, 782}};
-		const int32 Links[9][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {5, 6}, {6, 7}, {7, 8}, {2, 9}, {5, 10}};
-		TArray<FVector> Cleft;
-		for (const double (&Q)[2] : Path) { Cleft.Add(B.Hit(FVector(700, Q[0], Q[1]), FVector(-1, 0, 0))); }
-		for (const int32 (&L)[2] : Links) { B.Limb(Cleft[L[0]], 24, Cleft[L[1]], 24, 12, true); }
-		Skin(S, B, FVector(-490, -960, -400), FVector(470, 980, 1300), 33, 3500);
-		for (FVector& Q : Cleft) { Q.X -= 2; }
-		for (const int32 (&L)[2] : Links) { S.Tube({Cleft[L[0]], (Cleft[L[0]] + Cleft[L[1]]) * 0.5 + FVector(0, 5, 3), Cleft[L[1]]}, {3.0, 10.0, 4.0}, 4, EMat::Glow); }
-		S.GrowMoss(230, 0.58);
-		Fringe(S, B, FVector(-250, 1100, 905), FVector(170, 1100, 905), FVector(0, -1, 0), 12, 250, 32);
-		Fringe(S, B, FVector(-190, -1100, 850), FVector(150, -1100, 850), FVector(0, 1, 0), 8, 200, 30);
-		Fringe(S, B, FVector(700, 330, 960), FVector(700, 720, 990), FVector(-1, 0, 0), 11, 260, 31);
-		Fringe(S, B, FVector(-800, 330, 960), FVector(-800, 720, 990), FVector(1, 0, 0), 11, 300, 31);
-		Fringe(S, B, FVector(-800, -430, 900), FVector(-800, 60, 900), FVector(1, 0, 0), 9, 210, 30);
-		Fringe(S, B, FVector(700, -420, 560), FVector(700, 420, 560), FVector(-1, 0, 0), 12, 170, 29);
-	}
-
-	void Skull(FSculpt& S)
-	{
-		FCarving B;
-		B.Plates = 92;
-		B.Flat = 0.09;
-		B.Split = 8;
-		B.Tilt = 0.12;
-		B.Strata = 4;
-		B.Layer = 46;
-		B.Shift = 2.2;
-		B.Boulder(FFrame(FVector(-25, 0, 195)), FVector(168, 158, 150), 30);
-		B.Limb(FVector(-70, 0, -40), 150, FVector(-40, 0, 110), 135, 60);                      // neck
-		B.Limb(FVector(60, 0, 130), 118, FVector(120, 0, 35), 78, 50);                         // face narrows to the chin
-		for (const double Y : {-1.0, 1.0})
-		{
-			B.Limb(FVector(164, Y * 12, 222), 34, FVector(104, Y * 138, 256), 38, 20);           // brow, a heavy shelf
-			B.Limb(FVector(142, Y * 88, 132), 30, FVector(40, Y * 150, 168), 34, 26);           // cheekbone
-			B.Limb(FVector(105, Y * 72, 30), 36, FVector(-10, Y * 128, 95), 40, 30);            // jaw
-			B.Boulder(Leaning(FVector(158, Y * 66, 178), Y * 14, 0, 0), FVector(84, 48, 34), 10, true); // socket
-			B.Boulder(FFrame(FVector(118, Y * 128, 78)), FVector(60, 34, 46), 18, true);          // hollow cheek
-		}
-		B.Limb(FVector(152, 0, 215), 19, FVector(176, 3, 150), 21, 16);                         // what is left of the nose
-		B.Boulder(Leaning(FVector(186, -4, 126), 8, 0, 0), FVector(26, 17, 24), 8, true);
-		B.Slab(Leaning(FVector(190, 0, 84), 5, 8, 0), FVector(75, 66, 7), 5, 8, true);           // mouth
-		Skin(S, B, FVector(-260, -240, -240), FVector(270, 240, 410), 12.5, 2500);
-		for (const double Y : {-1.0, 1.0})
-		{
-			const FVector Eye = B.Hit(FVector(158, Y * 62, 180), FVector(-1, 0, 0));
-			S.Rock(FFrame(Eye + FVector(14, 0, 0)), FVector(12, 15, 9), 8.5, 9, EMat::Glow, 0.0, 0);
-		}
-		S.GrowMoss(80, 0.5);
-
-		// Crown: a band broken in two, thorns of different height. The five at the back are the ones that can be climbed
-		auto Band = [&S](double From, double To, double Drop)
-		{
-			TArray<FRing> Rings;
-			for (int32 I = 0; I <= 9; ++I)
-			{
-				const double A = FMath::Lerp(From, To, I / 9.0), End = I == 0 || I == 9 ? 0.6 : 1.0;
-				const FVector Out(FMath::Cos(A), FMath::Sin(A), 0);
-				Rings.Add(FRing{FVector(-14, 0, 292 - Drop * I / 9.0) + FVector(Out.X * 164, Out.Y * 157, 0), Out * 15, FVector(0, 0, (30 + 5 * Noise(FVector(A * 3, 1, 1))) * End)});
-			}
-			S.Loft(Rings, {{1.0, 0.55}, {1.25, 0.8}, {0.9, 1.0}, {-1.0, 1.0}, {-1.0, -1.0}, {0.9, -1.0}, {1.25, -0.8}, {1.0, -0.55}}, EMat::Armour);
-		};
-		Band(-0.55, 2.55, 0.0);
-		Band(2.7, 5.25, 16.0);
-		auto Thorn = [&S](double X, double Y, double Z, double High, double Fat, bool bBroken)
-		{
-			const FVector Out = FVector(X, Y, 0).GetSafeNormal();
-			TArray<FVector> Path;
-			TArray<double> Radius;
-			for (int32 I = 0; I <= 5; ++I)
-			{
-				const double T = I / 5.0;
-				Path.Add(FVector(X, Y, Z + High * T) + Out * (Fat * (0.6 * FMath::Sin(T * 3.4) - 0.3 * T)));
-				Radius.Add(I == 5 ? (bBroken ? Fat * 0.35 : 1.0) : Fat * (1.0 - (bBroken ? 0.35 : 0.8) * T) * (I == 1 ? 1.12 : 1.0));
-			}
-			S.Tube(Path, Radius, 5, EMat::Armour);
-		};
-		const double Tall[5] = {225, 120, 262, 238, 190};
-		for (int32 I = 0; I < 5; ++I) { const double A = (I - 2) * 0.62; Thorn(-150 * FMath::Cos(A), 168 * FMath::Sin(A), 270, Tall[I], 32, I == 1); }
-		Thorn(146, 28, 285, 120, 22, false);
-		Thorn(118, 104, 285, 78, 20, false);
-		Thorn(116, -92, 268, 46, 21, true);
-		// Beard of roots; it also hides the throat
-		Fringe(S, B, FVector(400, -66, 14), FVector(400, 66, 14), FVector(-1, 0, 0), 12, 150, 17);
-		for (const double Y : {-1.0, 1.0}) { Fringe(S, B, FVector(-20, Y * 400, 40), FVector(110, Y * 400, 20), FVector(0, -Y, 0), 8, 135, 17); }
-		Fringe(S, B, FVector(-500, -110, 190), FVector(-500, 110, 190), FVector(1, 0, 0), 8, 190, 21);
-	}
-
-	void Thigh(FSculpt& S)
-	{
-		FCarving B;
-		B.Shift = 7.1;
-		B.Limb(FVector(0, 0, 0), 212, FVector(22, 14, -240), 200, 40);
-		B.Limb(FVector(22, 14, -240), 200, FVector(0, 0, -700), 150, 40);
-		B.Slab(Leaning(FVector(75, 45, -300), 4, -6, 10), FVector(135, 150, 185), 45, 50); // old thigh guard, now part of the rock
-		B.Boulder(FFrame(FVector(-75, -10, -260)), FVector(125, 150, 230), 70);
-		Skin(S, B, FVector(-300, -300, -950), FVector(330, 330, 300), 26, 900);
-		S.GrowMoss(130, 0.55);
-	}
-
-	void Shin(FSculpt& S)
-	{
-		FCarving B;
-		B.Plates = 140;
-		B.Split = 21;
-		B.Shift = 9.4;
-		B.Limb(FVector(0, 0, 0), 160, FVector(-14, 0, -240), 162, 40);
-		B.Limb(FVector(-14, 0, -240), 162, FVector(0, 0, -650), 112, 40);
-		B.Boulder(Leaning(FVector(78, 0, 20), 0, 8, 0), FVector(136, 160, 122), 40);        // kneecap
-		B.Limb(FVector(90, 0, -120), 85, FVector(48, 0, -560), 74, 50);                       // shin bone
-		B.Slab(FFrame(FVector(-270, 0, -342)), FVector(135, 190, 165), 10, 20, true);          // seat of the sigil
-		// Foot: a wedge of broken rock with four blunt toes
-		B.Limb(FVector(-20, 0, -665), 135, FVector(150, 0, -735), 95, 60);
-		B.Slab(Leaning(FVector(45, 0, -712), 0, 5, 0), FVector(235, 165, 60), 40, 50);
-		for (int32 I = 0; I < 4; ++I)
-		{
-			const double Y = -138 + 90 * I + 6 * (I % 2), Long = I == 1 ? 36 : I == 0 ? 14 : I == 2 ? 22 : -16;
-			B.Limb(FVector(170, Y * 0.85, -695), 52, FVector(272 + Long, Y, -722), 41 + 4 * (I == 1), 14);
-		}
-		B.Slab(FFrame(FVector(60, 0, -840)), FVector(500, 400, 68), 2, 6, true);               // flat sole
-		Skin(S, B, FVector(-300, -290, -860), FVector(430, 290, 260), 24, 1350);
-		S.GrowMoss(120, 0.6);
-	}
-
-	void Shoulder(FSculpt& S)
-	{
-		FCarving B;
-		B.Shift = 12.7;
-		B.Boulder(FFrame(FVector(0, 5, 45)), FVector(238, 218, 165), 50);
-		B.Slab(Leaning(FVector(5, 25, 95), -10, 4, 6), FVector(225, 190, 88), 66, 60);       // shelf on top
-		B.Slab(Leaning(FVector(-10, 120, -10), -16, 0, -8), FVector(205, 95, 105), 36, 40);  // and one that slid down the side
-		B.Limb(FVector(0, 0, 0), 190, FVector(8, 6, -300), 158, 60);
-		B.Limb(FVector(8, 6, -300), 158, FVector(0, 0, -650), 146, 40);
-		Skin(S, B, FVector(-340, -320, -870), FVector(340, 350, 300), 26, 1150);
-		S.GrowMoss(140, 0.66);
-		Fringe(S, B, FVector(-190, 600, -70), FVector(190, 600, -70), FVector(0, -1, 0), 11, 210, 29);
-		Fringe(S, B, FVector(600, -60, -20), FVector(600, 170, -40), FVector(-1, 0, 0), 7, 180, 27);
-		Fringe(S, B, FVector(-600, -60, -20), FVector(-600, 170, -40), FVector(1, 0, 0), 7, 180, 27);
-	}
-
-	void Forearm(FSculpt& S)
-	{
-		FCarving B;
-		B.Plates = 120;
-		B.Split = 14;
-		B.Flat = 0.07;
-		B.Tilt = 0.12;
-		B.Shift = 15.2;
-		B.Limb(FVector(0, 0, 0), 152, FVector(6, 14, -230), 176, 40);
-		B.Limb(FVector(6, 14, -230), 176, FVector(0, 0, -590), 122, 40);
-		B.Slab(Leaning(FVector(0, 95, -290), 5, 0, 8), FVector(120, 75, 210), 34, 45);        // outer slab
-		B.Slab(FFrame(FVector(0, 15, -672)), FVector(158, 98, 92), 52, 45);                     // palm
-		for (int32 I = 0; I < 4; ++I) // half-closed fingers, thick and apart from each other
-		{
-			const double X = -126 + 84 * I, L = I == 0 ? 0.8 : I == 3 ? 0.92 : 1.0;
-			B.Limb(FVector(X * 0.95, 52, -722), 45, FVector(X * 1.06, 78, -722 - 98 * L), 39, 12);
-			B.Limb(FVector(X * 1.06, 78, -722 - 98 * L), 39, FVector(X * 1.06, 22, -722 - 172 * L), 35, 8);
-			B.Limb(FVector(X * 1.06, 22, -722 - 172 * L), 35, FVector(X * 1.0, -48, -722 - 176 * L), 28, 8);
-		}
-		B.Limb(FVector(118, -20, -640), 56, FVector(178, -92, -735), 45, 16);                  // thumb
-		B.Limb(FVector(178, -92, -735), 45, FVector(150, -128, -825), 33, 8);
-		Skin(S, B, FVector(-270, -270, -1010), FVector(310, 300, 240), 18, 1700);
-		S.GrowMoss(110, 0.55);
-		Fringe(S, B, FVector(-120, 600, -160), FVector(130, 600, -160), FVector(0, -1, 0), 8, 230, 26);
-		Fringe(S, B, FVector(-600, -90, -200), FVector(-600, 110, -200), FVector(1, 0, 0), 7, 230, 26);
-	}
-
-	/** Face at z = 0, radius 100. The rune and the rings glow at the bottom of cut channels. */
-	void SigilDisc(FSculpt& S)
-	{
-		const FFrame F;
-		auto Band = [&](const TArray<FVector2D>& P, EMat Mat)
-		{
-			TArray<FRing> Rings;
-			for (const FVector2D& Q : P) { Rings.Add(FRing{FVector(0, 0, Q.Y), FVector(Q.X, 0, 0), FVector(0, Q.X, 0)}); }
-			S.Loft(Rings, FSculpt::Circle(22), Mat, false, false, 0.4, 1.0);
-		};
-		Band({{92, -100}, {99, -14}, {96, -4}, {90, 0}, {79, 0}, {77, -6}}, EMat::Stone);
-		Band({{77, -6}, {71, -6.5}}, EMat::Glow);
-		Band({{71, -6}, {69, -1}, {60, -1}, {58, -6}}, EMat::Stone);
-		// Inner field with a big rune, its strokes lie between raised chips
-		Band({{58, -6}, {0.5, -6}}, EMat::Stone);
-		Rune(S, FFrame(FVector(0, 0, -4.6)), 42, 10, 5);
-		for (int32 I = 0; I < 12; ++I)
-		{
-			const double A = I * UE_DOUBLE_PI / 6.0;
-			const FVector D(FMath::Cos(A), FMath::Sin(A), 0);
-			if (I % 3 == 0) { S.Stroke(D * 60 + FVector(0, 0, -0.2), D * 68 + FVector(0, 0, -0.2), F.Z, 5, EMat::Glow); S.Stroke(D * 81 + FVector(0, 0, 0.8), D * 89 + FVector(0, 0, 0.8), F.Z, 6, EMat::Glow); }
-			else { S.Stroke(D * 82 + FVector(0, 0, 0.8), D * 87 + FVector(0, 0, 0.8), F.Z, 2.5, EMat::Glow); }
-		}
-		for (const FVector& C : TArray<FVector>{{-34.0, 0.0, 11.0}, {-4.0, 21.0, 8.0}, {38.0, 26.0, 10.0}, {36.0, -8.0, 10.0}, {-3.0, -33.0, 9.0}, {-36.0, -30.0, 8.0}})
-		{
-			S.Lathe(FFrame(FVector(C.X, C.Y, -7)), {{1.15, 0}, {1.0, 5}, {0.6, 6}}, FVector2D(C.Z, C.Z), 5, EMat::Stone);
-		}
-	}
-
 	// --------------------------------------------------------------------------------------- wraith
 	void Wraith(FSculpt& S)
 	{
@@ -1288,20 +1047,12 @@ namespace
 
 	void Build(FSculpt& S, EPart Part)
 	{
-		S.Seed = static_cast<int32>(Part) * 1000 + 11;
+		S.Seed = (static_cast<int32>(Part) + (Part >= EPart::Wraith ? 8 : 0)) * 1000 + 11; // 8 shapes were removed here; the rest keep their look
 		switch (Part)
 		{
 		case EPart::Sword: Sword(S); break;
 		case EPart::Crossbow: Crossbow(S); break;
 		case EPart::SwordArm: Vambrace(S, FFrame(FVector(0, 0, 0), FVector(1, 0, 0), FVector(0, 0, 1)), 42.0); break;
-		case EPart::Pelvis: Pelvis(S); break;
-		case EPart::Torso: Torso(S); break;
-		case EPart::Skull: Skull(S); break;
-		case EPart::Thigh: Thigh(S); break;
-		case EPart::Shin: Shin(S); break;
-		case EPart::Shoulder: Shoulder(S); break;
-		case EPart::Forearm: Forearm(S); break;
-		case EPart::SigilDisc: SigilDisc(S); break;
 		case EPart::Wraith: Wraith(S); break;
 		case EPart::Quarrel: QuarrelShot(S); break;
 		case EPart::Orb: S.Rock(FFrame(), FVector(48, 48, 48), 47, 18, EMat::Glow, 0.06, 6); break;
@@ -1311,15 +1062,11 @@ namespace
 		}
 	}
 
-	/** Neighbouring faces closer than this cosine share a soft edge: rock keeps its facets, steel and cloth stay smooth. */
-	double Crease(EPart Part) { return Part >= EPart::Pelvis && Part <= EPart::SigilDisc ? 0.86 : 0.72; }
-
 	/** How far ambient occlusion looks, cm. */
 	double OcclusionReach(EPart Part)
 	{
 		if (Part <= EPart::SwordArm) { return 4.0; }
-		if (Part == EPart::Wraith) { return 16.0; }
-		return Part == EPart::Skull ? 70.0 : 110.0;
+		return Part == EPart::Wraith ? 16.0 : 110.0;
 	}
 }
 }
@@ -1345,7 +1092,7 @@ namespace
 			Build(S, Part);
 			FAshMeshBuilder Builder;
 			C.Slots.Reset();
-			S.Emit(Builder, C.Slots, OcclusionReach(Part), Crease(Part));
+			S.Emit(Builder, C.Slots, OcclusionReach(Part), 0.72);
 			TArray<UMaterialInterface*> Blank; // every component brings its own materials
 			Blank.SetNumZeroed(C.Slots.Num());
 			UStaticMesh* Made = Builder.Finish(GetTransientPackage(), Blank, false);
